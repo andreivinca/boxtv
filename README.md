@@ -9,3 +9,7 @@ BoxTV descarcă fișierele cu Transmission, le pregătește pentru TV cu tot cu 
 Scris în Rust. Detalii în [docs.md](docs.md).
 
 Information courtesy of IMDb (https://www.imdb.com). Used with permission.
+
+## Licență
+
+Codul e sub licența [MIT](LICENSE): îl poate folosi oricine. Fontul Onest are [licența lui](src/assets/onest-LICENSE.txt), iar cadrele din serialul Silo aparțin deținătorilor lor.
