@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101113">
+<title>{% block title %}BoxTV{% endblock %}</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?{{ asset }}">
+<script src="/static/app.js?{{ asset }}" defer></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="26" height="26">BoxTV</a>
+  <nav>
+    <a href="/" {% if path == "/" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24"><path d="M4 11.500 12 5l8 6.500V20h-5.500v-5h-5v5H4z"/></svg>Acasă</a>
+    <a href="/adauga" {% if path == "/adauga" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Adaugă</a>
+  </nav>
+  <div class="disk {{ 'low' if low }}" data-live="disk" title="{{ free|size }} liberi din {{ total|size }}">
+    <span>{{ free|size }} liberi</span><i><b style="width:{{ used|width }}"></b></i>
+  </div>
+</header>
+<main>
+  <div data-live="notes">
+    {% for kind, text in notes %}<p class="note {{ kind }}" role="status">{{ text }}</p>{% endfor %}
+  </div>
+  {% block main %}{% endblock %}
+</main>
+<footer>Information courtesy of <a href="https://www.imdb.com" rel="noreferrer">IMDb</a> (https://www.imdb.com). Used with permission.</footer>
+<div id="tip" role="tooltip" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="confirm"><form method="dialog">
+  <h2></h2><p></p>
+  <div class="actions"><button value="">Renunță</button><button value="ok" class="danger"></button></div>
+</form></dialog>
+<dialog id="edit"><form method="dialog">
+  <h2>Corectează titlul</h2>
+  <label>Tip <select name="kind"><option value="film">Film</option><option value="serial">Serial</option></select></label>
+  <label>Titlu <input name="title" required maxlength="200"></label>
+  <label>An <input name="year" inputmode="numeric" maxlength="4"></label>
+  <div class="serial">
+    <div class="pair">
+      <label>Sezon <input name="season" inputmode="numeric" maxlength="2"></label>
+      <label>Episod <input name="episode" inputmode="numeric" maxlength="3"></label>
+    </div>
+    <label>Titlul episodului <input name="ep_title" maxlength="200"></label>
+  </div>
+  <p class="error" role="alert"></p>
+  <div class="actions"><button value="" formnovalidate>Renunță</button><button value="ok" class="primary">Salvează</button></div>
+</form></dialog>
+</body>
+</html>

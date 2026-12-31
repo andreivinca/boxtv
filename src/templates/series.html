@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · BoxTV{% endblock %}
+{% block main %}
+{% import "parts.html" as p %}
+<div data-live="series">
+  <div class="season"><a class="back" href="/"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg>Toate titlurile</a><h1>{{ title }}</h1>{% if imdb %}<p class="meta">{{ p.rating(imdb) }}<span>IMDb</span></p>{% endif %}</div>
+  {% for s in seasons %}
+  <section>
+    <div class="season-head"><h2>Sezonul {{ s.season }}</h2><p class="meta"><span>{{ s.count|episodes }}</span>{% if s.bytes %}<span>{{ s.bytes|size }}</span>{% endif %}</p></div>
+    <ul class="grid">{% for r in s.rows %}{{ p.card(r) }}{% endfor %}</ul>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

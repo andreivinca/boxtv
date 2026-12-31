@@ -1,0 +1,25 @@
+[package]
+name = "boxtv"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", features = ["multipart"] }
+base64 = "0.23.1"
+libc = "0.2.192"
+minijinja = { version = "3.1.0", features = ["serde", "urlencode"] }
+regex = "1.13.2"
+roxmltree = "0.21.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "net", "signal", "macros"] }
+ureq = { version = "3.6.1", default-features = false }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+strip = true

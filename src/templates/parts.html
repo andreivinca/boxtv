@@ -1,0 +1,98 @@
+{% macro bar(fraction, text) %}
+<div class="bar" role="progressbar" aria-label="{{ text }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ fraction|percent }}"><i style="width:{{ fraction|width }}"></i></div>
+{% endmacro %}
+
+{% macro rating(value) %}{% if value %}<span class="imdb" title="Nota IMDb"><i aria-hidden="true">★</i>{{ value|rating }}</span>{% endif %}{% endmacro %}
+
+{% macro menu(r, choose=false, manage=false) %}
+<details class="menu"><summary aria-label="Acțiuni pentru {{ r.label }}"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary>
+  <div>
+    {% if r.tv_path %}<p>{{ r.tv_path }}</p>{% endif %}
+    {% if r.sub_count > 1 %}<p>{{ r.sub_count }} subtitrări, implicit {{ r.sub_name }}</p>{% elif r.sub_used %}<p>Subtitrare: {{ r.sub_name }}</p>{% endif %}
+    {% if r.warning and r.status == "ready" %}<p class="warning">{{ r.warning }}</p>{% endif %}
+    {% if choose %}<button data-post="/api/media/{{ r.id }}/next">Descarcă primul</button>{% endif %}
+    {% if r.untidy and r.status in ("ready", "attention") %}<button data-post="/api/media/{{ r.id }}/tidy">Mută în dosarul titlului</button>{% endif %}
+    <button data-edit="/api/media/{{ r.id }}/title" data-kind="{{ r.kind }}" data-title="{{ r.title }}" data-year="{{ r.year or '' }}" data-season="{{ r.season if r.kind == 'serial' else '' }}" data-episode="{{ r.episode if r.kind == 'serial' else '' }}" data-ep_title="{{ r.ep_title }}">Corectează titlul</button>
+    <button data-post="/api/media/{{ r.id }}/rating">Actualizează nota IMDb</button>
+    {% if r.torrent and not manage %}<a href="/torrent/{{ r.hash }}">Vezi torrentul</a>{% endif %}
+    {% if r.target and r.status in ("ready", "indexing", "attention") %}
+    <button class="danger" data-post="/api/media/{{ r.id }}/delete" data-confirm="Ștergi {{ r.label }}?" data-ok="Șterge"
+      data-text="Se eliberează {{ r.target_size|size }}. Ca să-l vezi din nou, va trebui să-l descarci din nou, dacă nu ai ales să păstrezi originalul.">Șterge ({{ r.target_size|size }})</button>{% endif %}
+  </div>
+</details>
+{% endmacro %}
+
+{# Cauza unei așteptări sau erori și acțiunea potrivită. #}
+{% macro problem(r) %}
+  {% if r.note %}<p class="{{ 'error' if r.status == 'attention' }}">{{ r.note }}</p>{% endif %}
+  {% if r.warning and r.status != "ready" %}<p class="warning">{{ r.warning }}</p>{% endif %}
+  {% set again = r.status in ("attention", "deleted") and r.original %}
+  {% set reindex = r.status == "indexing" and r.note %}
+  {% if again or reindex %}<div class="actions">
+    {% if again %}<button data-post="/api/media/{{ r.id }}/redo">{{ "Reîncearcă" if r.status == "attention" else "Pregătește din nou" }}</button>{% endif %}
+    {% if reindex %}<button data-post="/api/media/{{ r.id }}/reindex">Reîncearcă indexarea</button>{% endif %}
+  </div>{% endif %}
+{% endmacro %}
+
+{# Starea unui titlu în lucru, peste imagine. #}
+{% macro state(r, episode=false) %}
+{% set next = r.status == "downloading" and r.fraction == 0 %}
+{% set measured = r.status in ("downloading", "preparing", "paused") and not next %}
+<div class="state {{ "waiting" if next else r.status }}"><p>{% if not next and r.status in ("downloading", "preparing", "indexing", "checking") %}<i class="spin"></i>{% endif %}<span>{% if episode %}{{ r.code }} · {% endif %}{{ "Apare imediat pe TV" if r.status == "indexing" else "Urmează" if next else r.display }}</span>{% if measured %}<b>{{ r.fraction|percent }}%</b>{% endif %}</p>
+  {% if measured %}{{ bar(r.fraction, r.display) }}{% endif %}</div>
+{% endmacro %}
+
+{# Film sau episod; în lucru are imaginea întunecată și starea peste ea. #}
+{% macro card(r) %}
+{% set ready = r.status == "ready" %}
+<li class="card" data-key="{{ r.id }}">
+  <div class="still{% if not ready %} busy{% endif %}">{% if r.still %}<img src="{{ r.still }}" alt="">{% else %}<img class="generic" src="/static/waiting.jpg" alt="">{% endif %}{% if not ready %}{{ state(r) }}{% elif r.sub_list %}
+    <button class="subs" type="button" aria-label="Subtitrări pentru {{ r.label }}" aria-describedby="tip"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 11h4M14 11h3M7 15h7M17 15h.01"/></svg></button>
+    <template><h3>{% if r.sub_count > 1 %}{{ r.sub_count }} subtitrări{% else %}Subtitrare{% endif %}</h3><ul>{% for name, detail in r.sub_list %}<li>{{ name }}{% if detail %} <small>{{ detail }}</small>{% endif %}{% if loop.first and r.sub_list|length > 1 %} <small class="default">implicită</small>{% endif %}</li>{% endfor %}</ul></template>{% endif %}</div>
+  <div class="caption">
+    <div>
+      {% if r.kind == "film" %}<strong>{{ r.label }}</strong>
+      {% else %}<strong><b>{{ r.episode }}</b> {{ r.ep_title or r.code }}</strong>{% endif %}
+      <p class="meta">{{ rating(r.imdb) }}{% if r.duration %}<span>{{ r.duration|eta }}</span>{% endif %}<span>{{ (r.target_size or r.size)|size }}</span></p>
+    </div>
+    {{ menu(r) }}
+  </div>
+  {% if not ready %}{{ problem(r) }}{% endif %}
+</li>
+{% endmacro %}
+
+{# Un titlu din galerie; serialul duce la episoadele lui. #}
+{% macro tile(t) %}
+{% if t.film %}{{ card(t.film) }}{% else %}
+<li class="card" data-key="{{ t.title }}"><a href="/serial/{{ t.title|urlencode }}" aria-label="{{ t.title }}">
+  <div class="still{% if not t.ready %} busy{% endif %}">{% if t.still %}<img src="{{ t.still }}" alt="">{% else %}<img class="generic" src="/static/waiting.jpg" alt="">{% endif %}{% if t.lead %}{{ state(t.lead, episode=true) }}{% endif %}</div>
+  </a>
+  <div class="caption"><div><a href="/serial/{{ t.title|urlencode }}" tabindex="-1"><strong>{{ t.title }}</strong></a>
+    <p class="meta">{{ rating(t.imdb) }}<span>{% if t.seasons == 1 %}1 sezon{% else %}{{ t.seasons }} sezoane{% endif %}</span><span>{% if t.working %}{{ t.ready }} din {{ (t.ready + t.working)|episodes }} gata{% else %}{{ t.ready|episodes }}{% endif %}</span></p></div>
+    <details class="menu"><summary aria-label="Acțiuni pentru {{ t.title }}"><svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg></summary><div><button data-post="/api/media/{{ t.id }}/rating">Actualizează nota IMDb</button></div></details></div>
+</li>{% endif %}
+{% endmacro %}
+
+{# Titlu în lucru: progres, cauză și acțiunea potrivită. #}
+{% macro row(r, full=true, following=none, manage=false) %}
+<li class="row {{ r.status }}">
+  <div class="line">
+    <strong>{% if full or r.kind == "film" %}{{ r.label }}{% else %}{{ r.code }}{% endif %} {% if r.ep_title %}<span>{{ r.ep_title }}</span>{% endif %}</strong>
+    <em>{{ r.display }}{% if r.status in ("downloading", "preparing", "paused") %} {{ r.fraction|percent }}%{% endif %}</em>
+    {{ menu(r, choose=manage and r.status in ("downloading", "paused") and r.file_index != following, manage=true) }}
+  </div>
+  {% if r.status in ("downloading", "preparing", "paused") %}{{ bar(r.fraction, r.display) }}{% endif %}
+  {{ problem(r) }}
+  {% if r.file_index == following %}<p class="next">Se descarcă primul</p>{% endif %}
+</li>
+{% endmacro %}
+
+{% macro torrent(t) %}
+<li><a class="download" href="/torrent/{{ t.hash }}">
+  <strong>{{ t.title }}</strong>
+  <p class="meta">{% if t.downloading %}<span>{{ t.rate_download|size }}/s</span>{% if t.eta|eta %}<span>încă {{ t.eta|eta }}</span>{% endif %}{% else %}<span>{{ t.text }}</span>{% endif %}
+    <span>{{ t.size_when_done|size }}</span>{% if t.count > 1 %}<span>{{ t.ready }} din {{ t.count }} gata</span>{% endif %}</p>
+  {% if not t.done %}{{ bar(t.percent_done, "Descărcare") }}<b>{{ t.percent_done|percent }}%</b>{% endif %}
+  {% if t.error %}<p class="error">{{ t.error_string }}</p>{% endif %}
+</a></li>
+{% endmacro %}

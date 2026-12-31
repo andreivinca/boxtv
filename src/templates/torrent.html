@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}{{ t.title if t else settings.name }} · BoxTV{% endblock %}
+{% block main %}
+{% import "parts.html" as p %}
+<div data-live="head">
+  <h1>{{ t.title if t else settings.name }}</h1>
+  {% if t %}
+  <div class="panel">
+    <div class="line"><span>{{ t.text }}</span><b class="big">{{ t.percent_done|percent }}%</b></div>
+    {{ p.bar(t.percent_done, "Descărcare") }}
+    {% if t.error %}<p class="error">{{ t.error_string }}</p>{% endif %}
+    <p class="meta"><span>{{ t.size_when_done|size }}</span>{% if t.downloading %}<span>{{ t.rate_download|size }}/s de la {{ t.peers_sending_to_us }} surse</span>{% if t.eta|eta %}<span>încă {{ t.eta|eta }}</span>{% endif %}{% endif %}</p>
+    <div class="actions">
+      {% if t.done %}{% elif t.status == 0 %}<button class="primary" data-post="/api/torrent/{{ settings.hash }}/resume">Reia</button>
+      {% else %}<button data-post="/api/torrent/{{ settings.hash }}/pause">Pauză</button>{% endif %}
+      {% if series %}<button data-edit="/api/torrent/{{ settings.hash }}/title" data-only="title" data-title="{{ rows[0].title }}">Corectează titlul serialului</button>{% endif %}
+      <button class="danger" data-post="/api/torrent/{{ settings.hash }}/remove" data-confirm="Ștergi torrentul {{ t.title }}?" data-ok="Șterge torrentul"
+        data-text="Se șterg din Transmission torrentul și fișierele descărcate. {% if t.ready < t.count %}Atenție: {{ t.count - t.ready }} din {{ t.count }} titluri nu sunt gata pe TV și se pierd.{% else %}Ce e gata pe TV rămâne.{% endif %}">Șterge torrentul</button>
+    </div>
+  </div>
+  {% else %}<p class="soft">Torrentul nu mai este în Transmission.</p>{% endif %}
+</div>
+{% if rows %}
+<div class="panel settings">
+  <label>Subtitrare implicită <select data-change="/api/torrent/{{ settings.hash }}/lang">{% for l in LANGUAGES %}<option value="{{ l.code }}" {{ 'selected' if l.code == settings.sub_lang }}>{{ l.name }}</option>{% endfor %}</select></label>
+  {% if series %}<label>Ordinea descărcării <select data-change="/api/torrent/{{ settings.hash }}/auto">
+    <option value="1" {{ 'selected' if settings.auto_priority }}>Episod cu episod</option>
+    <option value="0" {{ 'selected' if not settings.auto_priority }}>Decide Transmission</option></select></label>{% endif %}
+  <label>După conversie <select data-change="/api/torrent/{{ settings.hash }}/original">
+    <option value="delete" {{ 'selected' if settings.delete_original }}>Șterge originalul</option>
+    <option value="keep" {{ 'selected' if not settings.delete_original }}>Păstrează originalul</option></select></label>
+</div>{% endif %}
+<div data-live="files">
+  {% if rows %}<ul class="rows">{% for r in rows %}{{ p.row(r, full=not series, following=following, manage=series) }}{% endfor %}</ul>
+  {% elif t and t.metadata_percent_complete == 1 %}<p class="soft">Încă nu am găsit fișiere video în acest torrent.</p>
+  {% else %}<p class="soft">Fișierele apar aici după ce Transmission citește metadatele.</p>{% endif %}
+</div>
+{% endblock %}

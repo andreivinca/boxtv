@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% block title %}Adaugă · BoxTV{% endblock %}
+{% block main %}
+<div class="narrow">
+<h1>Adaugă un film sau un sezon</h1>
+<form id="add" class="panel">
+  <label>Link magnet <textarea name="magnet" rows="3" placeholder="magnet:?xt=urn:btih:…" autocomplete="off" spellcheck="false"></textarea></label>
+  <div id="drop"><label class="file">sau un fișier .torrent <input type="file" name="file" accept=".torrent,application/x-bittorrent"></label>
+    <p class="soft wide">Îl poți și trage oriunde pe pagină.</p></div>
+  <div class="pair">
+    <label>Subtitrare implicită <select name="lang">{% for l in LANGUAGES %}<option value="{{ l.code }}">{{ l.name }}</option>{% endfor %}</select></label>
+    <label>Începe cu episodul <input name="start" inputmode="numeric" maxlength="3" placeholder="primul"></label>
+    <label class="full">După conversie <select name="original"><option value="delete">Șterge originalul</option><option value="keep">Păstrează originalul</option></select></label>
+  </div>
+  <p class="error" role="alert"></p>
+  <button class="primary wide-button">Adaugă</button>
+</form>
+</div>
+{% endblock %}

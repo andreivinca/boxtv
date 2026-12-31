@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block main %}
+{% import "parts.html" as p %}
+<div data-live="home">
+  {% if active %}<section><h2>Se descarcă</h2><ul class="downloads">{% for t in active %}{{ p.torrent(t) }}{% endfor %}</ul></section>{% endif %}
+  {% if titles %}<section><h2>Filme și seriale</h2><ul class="grid">{% for t in titles %}{{ p.tile(t) }}{% endfor %}</ul></section>
+  {% elif not active %}
+  <section class="empty"><h1>Nimic de văzut încă</h1><p>Adaugă un film sau un sezon. Îl pregătim pentru televizor pe măsură ce se descarcă.</p>
+    <a class="button" href="/adauga">Adaugă</a></section>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,12 @@
+[Unit]
+Description=BoxTV web interface
+
+[Service]
+ExecStart=%h/.local/bin/boxtv web
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
