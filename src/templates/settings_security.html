@@ -1,19 +1,10 @@
 {% extends "settings.html" %}
+{% from "avatar.html" import avatar %}
 {% block pane %}
-<form class="panel" data-save="/api/settings/password">
-  <h2>{{ "Alege o parolă" if first else "Schimbă parola" }}{% if user %} pentru {{ user }}{% endif %}</h2>
-  {% if user %}<input type="text" name="username" value="{{ user }}" autocomplete="username" hidden>{% endif %}
-  {% if not first %}<label>Parola actuală <input name="current" type="password" required autocomplete="current-password"></label>{% endif %}
-  <label>Parola nouă <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
-  <label>Parola nouă, încă o dată <input name="again" type="password" minlength="8" required autocomplete="new-password"></label>
-  <p class="hint">Cel puțin 8 caractere. Aici rămâi conectat; celelalte dispozitive o cer pe cea nouă.</p>
-  <p class="error" role="alert"></p>
-  <button class="primary wide-button">{{ "Salvează" if first else "Schimbă parola" }}</button>
-</form>
-{% if not first %}<form class="panel" data-save="/api/settings/logout">
-  <h2>Acest dispozitiv</h2>
-  <p class="soft">Ești conectat până ieși.</p>
-  <p class="error" role="alert"></p>
-  <div class="actions"><button>Ieși din cont</button></div>
-</form>{% endif %}
+<ul class="profiles">
+  {% for p in profiles %}<li><a href="/setari/securitate/{{ p.id }}">{{ avatar(p.avatar) }}<strong>{{ p.name or "Fără nume" }}</strong>{% if me and p.id == me.id %}<small>tu</small>{% endif %}</a></li>{% endfor %}
+  <li><a href="/setari/securitate/nou"><span class="avatar plus"><svg viewBox="0 0 24 24"><path d="M12 6v12M6 12h12"/></svg></span><strong>Adaugă</strong></a></li>
+</ul>
+{% if not profiles %}<p class="soft">BoxTV nu cere încă parolă. Adaugă primul profil ca să o ceară.</p>{% endif %}
+{% if me %}<form data-save="/api/settings/logout"><p class="error" role="alert"></p><button>Ieși din cont</button></form>{% endif %}
 {% endblock %}

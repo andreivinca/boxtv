@@ -101,8 +101,23 @@ impl Dlna {
     }
 }
 
-/// Potrivire după dosar și dimensiune; titlul poate veni din metadatele MP4.
-pub fn find<'a>(items: &'a [Item], library: &str, target: &str, size: i64) -> Option<&'a Item> {
+/// Un televizor sau alt aparat redă acum ceva. Schimbarea titlului schimbă adresa filmului, deci l-ar întrerupe.
+pub fn streaming(url: &str) -> bool {
+    let Some(port) = url.rsplit(':').next().and_then(|p| p.trim_end_matches('/').parse().ok()) else { return false };
+    ["/proc/net/tcp", "/proc/net/tcp6"].iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| connected(&t, port)))
+}
+
+/// Conexiuni deschise către `port`, în afara celor de pe acest calculator.
+fn connected(table: &str, port: u16) -> bool {
+    table.lines().skip(1).any(|l| {
+        let c: Vec<_> = l.split_whitespace().take(4).collect();
+        c.len() == 4 && c[1].ends_with(&format!(":{port:04X}")) && c[3] == "01"
+            && !c[2].split(':').next().is_some_and(|ip| ip.ends_with("0100007F"))
+    })
+}
+
+/// Potrivire după dosar și dimensiune. `title` e titlul dat de noi; până îl preia, ReadyMedia folosește numele fișierului.
+pub fn find<'a>(items: &'a [Item], library: &str, target: &str, title: &str, size: i64) -> Option<&'a Item> {
     let mut parts: Vec<&str> = target.strip_suffix(".mp4").unwrap_or(target).split('/').collect();
     let name = parts.pop()?;
     let hits: Vec<_> = items
@@ -112,12 +127,20 @@ pub fn find<'a>(items: &'a [Item], library: &str, target: &str, size: i64) -> Op
             i.folders == parts || i.folders.first().is_some_and(|f| f == library) && i.folders[1..] == parts[..]
         })
         .collect();
-    hits.iter().find(|i| i.title == name).or(if hits.len() == 1 { hits.first() } else { None }).copied()
+    hits.iter().find(|i| i.title == title || i.title == name).or(if hits.len() == 1 { hits.first() } else { None }).copied()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sees_who_is_watching() {
+        let table = |remote: &str, state: &str| format!("sl local_address rem_address st\n 0: 8D01A8C0:2008 {remote} {state} 0\n");
+        assert!(connected(&table("3201A8C0:C350", "01"), 8200));
+        assert!(!connected(&table("0100007F:C350", "01"), 8200) && !connected(&table("3201A8C0:C350", "06"), 8200));
+        assert!(!connected(&table("3201A8C0:C350", "01"), 8201));
+    }
 
     #[test]
     fn matches_both_layouts() {
@@ -130,9 +153,9 @@ mod tests {
         let target = "Seriale/Show/Sezonul 01/E01.mp4";
         for path in [&["Seriale", "Show", "Sezonul 01"][..], &["TV", "Seriale", "Show", "Sezonul 01"]] {
             let items = [item(&["Altul"]), item(path)];
-            assert_eq!(find(&items, "TV", target, 5).unwrap().folders, path);
-            assert!(find(&items, "TV", target, 6).is_none());
+            assert_eq!(find(&items, "TV", target, "", 5).unwrap().folders, path);
+            assert!(find(&items, "TV", target, "", 6).is_none());
         }
-        assert!(find(&[item(&["TV"])], "TV", "E01.mp4", 5).is_some());
+        assert!(find(&[item(&["TV"])], "TV", "E01.mp4", "", 5).is_some());
     }
 }

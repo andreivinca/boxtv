@@ -126,6 +126,18 @@ pub fn label(m: &Media) -> String {
     if m.kind == "film" { m.title.clone() + &year(m) } else { format!("{} S{:02}{}", m.title, m.season, code(m)) }
 }
 
+/// Titlul afișat de televizor: „Silo S01E02 - Holstons Pick · IMDb 8,1”.
+pub fn tv_title(m: &Media) -> String {
+    let mut text = label(m);
+    if m.kind != "film" && !m.ep_title.trim().is_empty() {
+        text += &format!(" - {}", m.ep_title.trim());
+    }
+    if let Some(rating) = m.imdb {
+        text += &format!(" · IMDb {rating:.1}").replace('.', ",");
+    }
+    text
+}
+
 /// Calea MP4 relativă la bibliotecă.
 pub fn target(m: &Media) -> String {
     let title = safe(&m.title, 120) + &year(m);
@@ -160,6 +172,14 @@ mod tests {
             assert_eq!(target(&parse(name, name)), expected);
         }
         assert_eq!(parse("Dir/S02E05.mkv", "My.Show.S02.1080p").title, "My Show");
+    }
+
+    #[test]
+    fn titles_on_tv() {
+        let show = Media { imdb: Some(8.1), ..parse("Silo.S01E02.Holstons.Pick.2160p.mkv", "") };
+        assert_eq!(tv_title(&show), "Silo S01E02 - Holstons Pick · IMDb 8,1");
+        assert_eq!(tv_title(&parse("Show.S01E02.mkv", "")), "Show S01E02");
+        assert_eq!(tv_title(&Media { imdb: Some(7.0), ..parse("Dr. No (1962).mkv", "") }), "Dr. No (1962) · IMDb 7,0");
     }
 
     #[test]

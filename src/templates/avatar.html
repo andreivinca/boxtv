@@ -1,0 +1,1 @@
+{% macro avatar(code) %}{% for a in AVATARS %}{% if a[0] == code %}<span class="avatar" style="--tile:{{ a[2] }}"><svg viewBox="0 0 24 24" aria-hidden="true">{{ a[3]|safe }}</svg></span>{% endif %}{% endfor %}{% endmacro %}

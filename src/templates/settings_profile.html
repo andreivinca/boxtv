@@ -1,0 +1,28 @@
+{% extends "settings.html" %}
+{% from "avatar.html" import avatar %}
+{% macro passwords() %}<label>Parola nouă <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+  <label>Încă o dată <input name="again" type="password" minlength="8" required autocomplete="new-password"></label>{% endmacro %}
+{% block pane %}
+{% set new = not profile.id %}
+{% set mine = me and me.id == profile.id %}
+<div class="profile">
+<a class="back" href="/setari/securitate"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg>Profiluri</a>
+<form class="panel" data-save="/api/profile/{{ profile.id or 'nou' }}">
+  <fieldset class="avatars"><legend>Avatar</legend>{% for a in AVATARS %}<label title="{{ a[1] }}"><input type="radio" name="avatar" value="{{ a[0] }}" aria-label="{{ a[1] }}" {{ "checked" if a[0] == profile.avatar }}>{{ avatar(a[0]) }}</label>{% endfor %}</fieldset>
+  <label>Nume <input name="name" value="{{ profile.name }}" maxlength="30" {{ "required" if new or profile.name }} autocomplete="{{ 'username' if new else 'off' }}" autocapitalize="none" spellcheck="false"></label>
+  {% if new %}{{ passwords() }}{% endif %}
+  <p class="error" role="alert"></p>
+  <button class="primary">{{ "Adaugă profilul" if new else "Salvează" }}</button>
+</form>
+{% if not new %}
+<form class="panel" data-save="/api/profile/{{ profile.id }}/password">
+  <h2>Schimbă parola</h2>
+  <label>{{ "Parola actuală" if mine else "Parola ta, ca să confirmi" }} <input name="current" type="password" required autocomplete="current-password"></label>
+  {{ passwords() }}
+  <p class="error" role="alert"></p>
+  <button class="primary">Schimbă parola</button>
+</form>
+{% if not mine %}<button class="danger" data-post="/api/profile/{{ profile.id }}/delete" data-confirm="Ștergi profilul {{ profile.name }}?" data-ok="Șterge" data-text="Nu va mai putea intra în BoxTV. Filmele rămân.">Șterge profilul</button>{% endif %}
+{% endif %}
+</div>
+{% endblock %}

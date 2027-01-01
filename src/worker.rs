@@ -318,7 +318,8 @@ fn prepare(app: &App, m: &Media, t: &Torrent, lang: &str, torrents: &[Torrent]) 
     }
     let _lock = library::lock(cfg)?;
     // Titlul poate fi corectat în timpul conversiei.
-    let target = names::target(&db.get(m.id)?.context("Titlul a dispărut din evidență")?);
+    let fresh = db.get(m.id)?.context("Titlul a dispărut din evidență")?;
+    let target = names::target(&fresh);
     let taken = library::resolve(cfg, &target)?;
     if taken.exists() || library::srt(&taken).exists() {
         bail!("Există deja un fișier la {target}. Corectează titlul sau mută fișierul existent.");
@@ -329,7 +330,9 @@ fn prepare(app: &App, m: &Media, t: &Torrent, lang: &str, torrents: &[Torrent]) 
         params![m.id, target, out.metadata()?.len() as i64, direct, choice.sub_used, choice.subs.len() as i64,
                 media::describe(choice.subs.iter().copied())],
     )?;
-    if let Err(e) = library::place(cfg, &out, subtitle, &target) {
+    let placed = library::write_title(cfg, &fresh, &target).and_then(|()| library::place(cfg, &out, subtitle, &target));
+    if let Err(e) = placed {
+        let _ = fs::remove_file(library::nfo(&taken));
         db.run("UPDATE media SET target=NULL, target_size=0 WHERE id=?1", [m.id])?;
         return Err(e);
     }
@@ -442,7 +445,7 @@ fn check_dlna(app: &App) -> Result<()> {
             }
         }
         let ready = m.state == "ready";
-        match dlna::find(&items, &shelf, &target, m.target_size) {
+        match dlna::find(&items, &shelf, &target, &library::shown_title(&app.cfg, &target), m.target_size) {
             Some(hit) if ready || app.dlna.serves(&hit.url) => {
                 let path = [std::slice::from_ref(&name), &hit.folders, std::slice::from_ref(&hit.title)].concat().join(" → ");
                 if !ready || m.tv_path != path {
@@ -468,6 +471,25 @@ fn check_dlna(app: &App) -> Result<()> {
                 db.transition(m.id, "indexing", "indexing", note)?;
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Actualizează titlurile de pe televizor, de exemplu când sosește nota IMDb.
+fn refresh_titles(app: &App) -> Result<()> {
+    for m in app.db.list("WHERE state='ready' AND target IS NOT NULL", [])? {
+        if library::has_title(&app.cfg, &m, m.target.as_deref().unwrap_or_default())? {
+            continue;
+        }
+        if dlna::streaming(&app.cfg.dlna_url) {
+            return Ok(());
+        }
+        let _lock = library::lock(&app.cfg)?;
+        // Între timp titlul putea fi mutat sau șters din interfață.
+        if let Some(now) = app.db.get(m.id)?.filter(|n| n.target == m.target && n.state == "ready") {
+            library::write_title(&app.cfg, &now, now.target.as_deref().unwrap_or_default())?;
+            println!("Titlu pe TV: {}", names::tv_title(&now));
         }
     }
     Ok(())
@@ -592,6 +614,9 @@ pub fn run(app: &App) -> Result<()> {
             if busy || checked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
                 report("dlna", check_dlna(app), "ReadyMedia nu răspunde corect: ");
                 checked = Some(Instant::now());
+                if let Err(e) = refresh_titles(app) {
+                    eprintln!("Titlurile de pe TV: {e:#}");
+                }
             }
             // Dacă ReadyMedia nu răspunde, stările „gata” pot fi vechi, deci nu ștergem nimic.
             if app.db.status("dlna").is_ok_and(|s| s.is_some_and(|(v, _)| v.is_empty()))
@@ -723,6 +748,20 @@ mod tests {
         library::relocate(&app.cfg, &app.db, m.id).unwrap();
         assert!(!old.exists() && old.with_file_name("E03 - Pilot.mp4").exists());
         assert!(old.with_file_name("E03 - Pilot.srt").exists());
+    }
+
+    #[test]
+    fn title_sits_next_to_the_film() {
+        let (_dir, app) = app();
+        let mut m = published(&app);
+        (m.title, m.imdb) = ("Show <&> Co".into(), Some(8.1));
+        let target = m.target.clone().unwrap();
+        assert!(!library::has_title(&app.cfg, &m, &target).unwrap());
+        library::write_title(&app.cfg, &m, &target).unwrap();
+        assert!(library::has_title(&app.cfg, &m, &target).unwrap());
+        assert_eq!(library::shown_title(&app.cfg, &target), "Show <&> Co S01E01 - Pilot · IMDb 8,1");
+        library::delete_copy(&app.cfg, &app.db, m.id).unwrap();
+        assert!(fs::read_dir(&app.cfg.library).unwrap().next().is_none());
     }
 
     #[test]

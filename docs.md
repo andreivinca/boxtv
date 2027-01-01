@@ -26,7 +26,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 ## Prima versiune utilizabilă
 
 - **Acasă** afișează câte un card pe film sau serial, gata sau în lucru, iar deasupra, doar când există, descărcările active. Titlurile în lucru stau lângă cele gata, cu imaginea alb-negru, starea și procentul; imaginea se colorează când titlul e gata pe TV. Spațiul liber e mereu în antet. Pe telefon, acțiunile principale trebuie să fie accesibile fără derulare orizontală.
-- **Notele IMDb** (film, serial, episod) se încarcă o dată, când apare titlul, și se actualizează doar din „⋯”. Vin din fișierele publice IMDb (`BOXTV_IMDB`; gol = fără note), iar căutarea se face local, deci titlurile nu sunt trimise nicăieri.
+- **Notele IMDb** (film, serial, episod) se încarcă o dată, când apare titlul, și se actualizează doar din „⋯”. Vin din fișierele publice IMDb (`BOXTV_IMDB`; gol = fără note), iar căutarea se face local, deci titlurile nu sunt trimise nicăieri. Nota apare și în titlul de pe televizor („Silo S01E02 - Holstons Pick · IMDb 8,1”), printr-un fișier `.nfo` de lângă film; cât televizorul redă ceva, schimbarea titlurilor așteaptă, ca să nu întrerupă redarea.
 - Cardurile gata arată durata și o iconiță cu lista subtitrărilor din fișier.
 - **Adaugă** acceptă magnet și fișier local. Afișează confirmarea de la Transmission, duplicatele sau eroarea concretă. Formularul păstrează datele dacă trimiterea eșuează.
 - **Detalii sezon** afișează episoadele în ordine, progresul individual, prioritatea, limba subtitrării și calea de pe TV. Oferă pauză, reluare și alegerea episodului următor.
@@ -102,7 +102,7 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 
 | Comandă | Efect |
 | --- | --- |
-| `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
+| `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
 | `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
 | `tests/setup.sh debian`, `tests/setup.sh arch` | Instalarea de la zero într-un container curat, cu comanda afișată în pagină. |
 | `git tag v0.0.2 && git push origin v0.0.2` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |

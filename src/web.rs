@@ -3,12 +3,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
-use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Form, Multipart, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request::Parts};
 use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::response::{AppendHeaders, Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use minijinja::value::Serde;
 use minijinja::{Environment, context};
 use regex::Regex;
@@ -17,14 +17,41 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::auth::User;
+use crate::avatars::AVATARS;
 use crate::config::WARN_FREE;
-use crate::db::{Media, now};
+use crate::db::{Media, Person, now};
 use crate::transmission::{DOWNLOADING, STOPPED, Torrent};
 use crate::worker::{JobDir, play_order};
 use crate::{App, auth, library, media, names, stills, tv};
 
 const MAX_TORRENT: usize = 10 << 20;
 pub type Shared = Arc<App>;
+
+/// Aplicația și cine o folosește, pentru pagini.
+struct Visit {
+    app: Shared,
+    user: Option<User>,
+}
+
+impl std::ops::Deref for Visit {
+    type Target = App;
+    fn deref(&self) -> &App {
+        &self.app
+    }
+}
+
+impl FromRequestParts<Shared> for Visit {
+    type Rejection = std::convert::Infallible;
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Result<Self, Self::Rejection> {
+        Ok(Self { app: app.clone(), user: parts.extensions.get().cloned() })
+    }
+}
+
+impl Visit {
+    fn name(&self) -> &str {
+        self.user.as_ref().map_or("", |u| &u.0)
+    }
+}
 pub type Fields = HashMap<String, String>;
 
 pub struct Failure(pub StatusCode, pub String);
@@ -101,8 +128,8 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
     macro_rules! add {
         ($($name:literal),*) => { $(env.add_template($name, include_str!(concat!("templates/", $name))).unwrap();)* };
     }
-    add!("base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html", "login.html",
-        "settings.html", "settings_general.html", "settings_tvs.html", "settings_tv.html", "settings_security.html");
+    add!("avatar.html", "base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html", "login.html",
+        "settings.html", "settings_general.html", "settings_tvs.html", "settings_tv.html", "settings_security.html", "settings_profile.html");
     env.add_filter("size", size);
     env.add_filter("eta", eta);
     env.add_filter("rating", |r: f64| format!("{r:.1}").replace('.', ","));
@@ -111,6 +138,7 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
     env.add_filter("percent", |x: f64| (x * 100.0) as i64);
     env.add_filter("width", |x: f64| format!("{:.1}%", x * 100.0));
     env.add_global("LANGUAGES", minijinja::Value::from(Serde(media::LANGUAGES)));
+    env.add_global("AVATARS", minijinja::Value::from(Serde(AVATARS)));
     env.add_global("VIDEO", minijinja::Value::from(Serde(tv::VIDEO)));
     env.add_global("AUDIO", minijinja::Value::from(Serde(tv::AUDIO)));
     env.add_global("SIZES", minijinja::Value::from(Serde(tv::SIZES)));
@@ -243,9 +271,11 @@ fn notes(app: &App, error: &str, free: i64) -> Result<Vec<(&'static str, String)
     Ok(notes)
 }
 
-fn page(app: &App, name: &str, path: &str, error: &str, data: minijinja::Value) -> Reply<Html<String>> {
+fn page(app: &Visit, name: &str, path: &str, error: &str, data: minijinja::Value) -> Reply<Html<String>> {
     let (free, total) = library::disk(&app.cfg.downloads)?;
+    let me = app.db.profiles()?.into_iter().find(|p| app.user.as_ref().is_some_and(|u| u.0 == p.name));
     let shared = context! {
+        me => Serde(me),
         path, free, total, low => free < WARN_FREE, notes => Serde(notes(app, error, free)?), asset => ASSET.as_str(), used => 1.0 - free as f64 / total as f64,
     };
     let html = TEMPLATES.get_template(name).and_then(|t| t.render(context! { ..data, ..shared }));
@@ -275,7 +305,7 @@ fn by_hash<'a>(torrents: &'a [Torrent], hash: &str) -> Option<&'a Torrent> {
 
 // --- Pagini -----------------------------------------------------------------------
 
-fn home(app: &App) -> Reply<Html<String>> {
+fn home(app: &Visit) -> Reply<Html<String>> {
     let (mut torrents, error) = live(app);
     torrents.sort_by_key(|t| -t.added_date);
     let rows = app.db.list("ORDER BY title,season,episode", [])?;
@@ -292,7 +322,7 @@ fn home(app: &App) -> Reply<Html<String>> {
     })
 }
 
-fn torrent(app: &App, hash: &str) -> Reply<Html<String>> {
+fn torrent(app: &Visit, hash: &str) -> Reply<Html<String>> {
     let (torrents, error) = live(app);
     let t = by_hash(&torrents, hash);
     let settings = match (app.db.settings(hash)?, t) {
@@ -369,7 +399,7 @@ fn titles<'a>(items: &'a [Item], ratings: &HashMap<String, f64>) -> Vec<Title<'a
     all
 }
 
-fn series(app: &App, title: &str) -> Reply<Response> {
+fn series(app: &Visit, title: &str) -> Reply<Response> {
     let (torrents, error) = live(app);
     let rows = app.db.list(
         "WHERE kind='serial' AND title=?1 AND NOT (state='deleted' AND note='') ORDER BY season,episode",
@@ -396,7 +426,7 @@ fn series(app: &App, title: &str) -> Reply<Response> {
     page(app, "series.html", "/", &error, context! { title, seasons, imdb => app.db.show_ratings()?.get(title) }).map(IntoResponse::into_response)
 }
 
-fn tvs(app: &App) -> Reply<Html<String>> {
+fn tvs(app: &Visit) -> Reply<Html<String>> {
     let tvs: Vec<_> = app.db.tvs()?.into_iter().map(|t| {
         let names = |list, codes: &[String]| codes.iter().map(|c| tv::name(list, c)).collect::<Vec<_>>().join(", ");
         let p = &t.profile;
@@ -407,13 +437,29 @@ fn tvs(app: &App) -> Reply<Html<String>> {
 }
 
 /// Formularul unui televizor; `nou` pornește de la formatele obișnuite.
-fn tv_page(app: &App, id: &str) -> Reply<Html<String>> {
+fn tv_page(app: &Visit, id: &str) -> Reply<Html<String>> {
     let tv = if id == "nou" {
         tv::Tv { id: 0, name: String::new(), active: false, profile: tv::Profile::default() }
     } else {
         app.db.tvs()?.into_iter().find(|t| t.id.to_string() == id).ok_or_else(|| missing("Televizorul nu există"))?
     };
     page(app, "settings_tv.html", "/setari/televizoare", "", context! { tv => Serde(tv) })
+}
+
+/// Un profil: numele, avatarul și parola lui; `nou` îl adaugă.
+fn profile_page(app: &Visit, id: &str) -> Reply<Html<String>> {
+    let all = app.db.profiles()?;
+    let profile = if id == "nou" {
+        let free = AVATARS.iter().find(|a| !all.iter().any(|p| p.avatar == a.0)).unwrap_or(&AVATARS[0]);
+        Person { id: 0, name: String::new(), avatar: free.0.into() }
+    } else {
+        app.auth.profile(number_id(id)?)?
+    };
+    page(app, "settings_profile.html", "/setari/securitate", "", context! { profile => Serde(profile) })
+}
+
+fn number_id(id: &str) -> Reply<i64> {
+    id.parse().map_err(|_| missing("Profilul nu există"))
 }
 
 // --- Acțiuni ----------------------------------------------------------------------
@@ -699,30 +745,35 @@ pub fn router(app: Shared) -> Router {
         async move { blocking(move || media_action(&app, id, &action, &f)).await.map(Json) }
     };
     Router::new()
-        .route("/", get(|State(app): State<Shared>| blocking(move || home(&app))))
-        .route("/adauga", get(|State(app): State<Shared>| {
+        .route("/", get(|app: Visit| blocking(move || home(&app))))
+        .route("/adauga", get(|app: Visit| {
             blocking(move || page(&app, "add.html", "/adauga", "", context! { delete_original => app.db.delete_original()? }))
         }))
-        .route("/setari", get(|State(app): State<Shared>| {
+        .route("/setari", get(|app: Visit| {
             blocking(move || page(&app, "settings_general.html", "/setari", "", context! { delete_original => app.db.delete_original()? }))
         }))
-        .route("/setari/televizoare", get(|State(app): State<Shared>| blocking(move || tvs(&app))))
-        .route("/setari/televizoare/{id}", get(|State(app): State<Shared>, Path(id): Path<String>| {
+        .route("/setari/televizoare", get(|app: Visit| blocking(move || tvs(&app))))
+        .route("/setari/televizoare/{id}", get(|app: Visit, Path(id): Path<String>| {
             blocking(move || tv_page(&app, &id))
         }))
-        .route("/setari/securitate", get(|State(app): State<Shared>, user: Option<Extension<User>>| {
+        .route("/setari/securitate", get(|app: Visit| {
+            blocking(move || page(&app, "settings_security.html", "/setari/securitate", "", context! { profiles => Serde(app.db.profiles()?) }))
+        }))
+        .route("/setari/securitate/{id}", get(|app: Visit, Path(id): Path<String>| blocking(move || profile_page(&app, &id))))
+        .route("/api/profile/{id}", post(|app: Visit, Path(id): Path<String>, Form(f): Form<Fields>| {
             blocking(move || {
-                let user = user.map_or(String::new(), |u| u.0.0);
-                page(&app, "settings_security.html", "/setari/securitate", "", context! { user, first => !app.auth.has_password()? })
+                let cookie = if id == "nou" { app.auth.create(&f)? } else { app.auth.describe(number_id(&id)?, &f)?; None };
+                Ok((cookie.map(AppendHeaders), Json(json!({"url": "/setari/securitate"}))))
             })
         }))
-        .route("/api/settings/password", post(|State(app): State<Shared>, user: Option<Extension<User>>, Form(f): Form<Fields>| {
+        .route("/api/profile/{id}/password", post(|app: Visit, Path(id): Path<String>, Form(f): Form<Fields>| {
             blocking(move || {
-                let user = user.map_or(String::new(), |u| u.0.0);
-                app.auth.change(&user, &f)?;
-                let message = "Parola a fost schimbată. Celelalte dispozitive o cer pe cea nouă.";
-                Ok((app.auth.remember_only(&user)?, Json(json!({"message": message}))))
+                let cookie = app.auth.change(app.name(), number_id(&id)?, &f)?;
+                Ok((cookie.map(AppendHeaders), Json(json!({"message": "Parola a fost schimbată"}))))
             })
+        }))
+        .route("/api/profile/{id}/delete", post(|app: Visit, Path(id): Path<String>| {
+            blocking(move || { app.auth.delete(app.name(), number_id(&id)?)?; Ok(Json(json!({"url": "/setari/securitate"}))) })
         }))
         .route("/api/settings/logout", post(|State(app): State<Shared>, headers: HeaderMap| {
             blocking(move || Ok((app.auth.forget(&headers)?, Json(json!({"reload": true})))))
@@ -738,10 +789,10 @@ pub fn router(app: Shared) -> Router {
         }))
         .route("/pregatire", get(|State(app): State<Shared>| blocking(move || crate::setup::external(&app))))
         .route("/biblioteca", get(|| async { Redirect::permanent("/") }))
-        .route("/serial/{title}", get(|State(app): State<Shared>, Path(title): Path<String>| {
+        .route("/serial/{title}", get(|app: Visit, Path(title): Path<String>| {
             blocking(move || series(&app, &title))
         }))
-        .route("/torrent/{hash}", get(|State(app): State<Shared>, Path(hash): Path<String>| {
+        .route("/torrent/{hash}", get(|app: Visit, Path(hash): Path<String>| {
             blocking(move || torrent(&app, &hash))
         }))
         .route("/still/{hash}/{index}", get(still))

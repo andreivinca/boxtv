@@ -98,7 +98,9 @@ document.addEventListener('click', async event => {
   }
   button.disabled = true;
   try {
-    toast((await post(url)).message || '');
+    const reply = await post(url);
+    if (reply.url) { location.href = reply.url; return; }
+    toast(reply.message || '');
   } catch (e) { toast(e.message); }
   button.disabled = false;
   refresh();

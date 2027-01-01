@@ -1,4 +1,5 @@
 mod auth;
+mod avatars;
 mod config;
 mod db;
 mod dlna;

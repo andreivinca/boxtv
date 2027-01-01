@@ -67,8 +67,8 @@ until_ok "pornesc Transmission și ReadyMedia, apoi interfața" bash -c "curl -f
 check "Pregătire rămâne disponibilă, cu tot gata" bash -c "curl -fsS -u 'ana:o parolă bună' $ui/pregatire | grep -q 'Totul e pregătit'"
 
 echo "== Schimbarea parolei"
-change() { code -u "ana:$1" -H 'X-BoxTV: 1' --data-urlencode "current=$2" --data-urlencode "password=$3" --data-urlencode "again=$3" $ui/api/settings/password; }
-check "pagina are formularul" bash -c "curl -fsS -u 'ana:o parolă bună' $ui/setari/securitate | grep -q 'name=\"again\"'"
+change() { code -u "ana:$1" -H 'X-BoxTV: 1' --data-urlencode "current=$2" --data-urlencode "password=$3" --data-urlencode "again=$3" $ui/api/profile/1/password; }
+check "pagina are formularul" bash -c "curl -fsS -u 'ana:o parolă bună' $ui/setari/securitate/1 | grep -q 'name=\"again\"'"
 check "parola actuală greșită e refuzată" test "$(change 'o parolă bună' gresita 'altă parolă')" = 403
 check "parola se schimbă" test "$(change 'o parolă bună' 'o parolă bună' 'altă parolă')" = 200
 check "cea veche nu mai merge" test "$(code "${me[@]}" $ui/)" = 401

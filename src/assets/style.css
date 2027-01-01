@@ -141,7 +141,7 @@ button:disabled { opacity: .5; cursor: default; }
 .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
 .settings label { margin: 0; }
 label { display: block; margin-bottom: 18px; color: var(--soft); font-size: .9rem; font-weight: 500; }
-label[hidden] { display: none; }
+[hidden] { display: none !important; }
 input, select, textarea { display: block; width: 100%; min-height: 48px; margin-top: 7px; padding: 11px 14px; font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
 input:hover, select:hover, textarea:hover { border-color: #44474e; }
 input::placeholder, textarea::placeholder { color: #85847f; }
@@ -162,11 +162,32 @@ textarea { resize: vertical; overflow-wrap: anywhere; }
 .checks svg, .checks .spin { width: 20px; height: 20px; margin-top: 2px; } .checks svg { color: #8fd18b; stroke-width: 2.4; }
 .checks .missing svg, .checks .bad svg, .checks .bad p { color: var(--bad); } .checks .warn svg, .checks .warn p { color: var(--accent); }
 .checks .todo svg { color: var(--soft); stroke-width: 1.8; }
+.avatar { display: grid; place-items: center; aspect-ratio: 1; border-radius: 24%; background: var(--tile); color: #17150f; }
+.avatar svg { width: 68%; height: 68%; fill: currentColor; stroke: none; } .avatar .e { fill: var(--tile); }
+.me { margin-left: -12px; border-radius: 10px; } .me .avatar { width: 36px; transition: filter .15s; } .me:hover .avatar { filter: brightness(1.12); }
+.profiles { display: flex; flex-wrap: wrap; gap: 20px 18px; margin: 26px 0 34px; }
+.profiles li { width: 92px; }
+.profiles a { display: block; color: inherit; text-align: center; text-decoration: none; border-radius: 22px; }
+.profiles .avatar { width: 92px; margin-bottom: 9px; transition: transform .15s; } .profiles a:hover .avatar { transform: scale(1.05); }
+.profiles strong { display: block; font-size: .94rem; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; } .profiles small { color: var(--soft); }
+.avatar.plus { background: var(--raised); color: var(--soft); } .avatar.plus svg { width: 44%; height: 44%; fill: none; stroke: currentColor; }
+.profile { max-width: 400px; } .profile .panel { padding: 20px; border-radius: 16px; }
+.profile h2 { font-size: 1.05rem; } .profile label { margin-bottom: 12px; font-size: .87rem; }
+.profile input:not([type=radio]) { min-height: 42px; margin-top: 5px; padding: 8px 13px; border-radius: 10px; }
+.profile .panel button { width: 100%; margin-top: 4px; border-radius: 10px; }
+.avatars { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 0 0 16px; padding: 0; border: 0; }
+.avatars legend { margin-bottom: 8px; padding: 0; color: var(--soft); font-size: .87rem; font-weight: 500; }
+.avatars label { position: relative; margin: 0; cursor: pointer; } .avatars input { position: absolute; opacity: 0; width: 100%; height: 100%; min-height: 0; margin: 0; cursor: pointer; }
+.avatars .avatar { opacity: .45; transition: opacity .15s; } .avatars label:hover .avatar { opacity: .8; }
+.avatars :checked + .avatar { opacity: 1; outline: 2px solid var(--text); outline-offset: 2px; } .avatars :focus-visible + .avatar { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tabs { display: flex; gap: 4px; margin-bottom: 22px; padding: 4px; border-radius: 99px; background: var(--raised); }
 .tabs a { flex: 1; padding: 9px 10px; border-radius: 99px; color: var(--soft); text-align: center; text-decoration: none; font-weight: 550; font-size: .94rem; transition: color .15s, background .15s; }
 .tabs a:hover { color: var(--text); } .tabs a[aria-current] { color: var(--text); background: #34373d; }
 .lead { margin-bottom: 16px; }
 .tvs .actions { margin: 12px 0 6px; } .tvs .row { padding: 18px 22px; } .tvs .row em { color: var(--accent); }
+/* Link, nu buton: același loc și aceeași mărime ca „Ales”, dar cu zonă de atins mai mare. */
+.tvs .pick { min-height: 0; margin: -12px -14px; padding: 12px 14px; border: 0; background: none; color: var(--soft); font: inherit; font-size: .9rem; text-decoration: underline; text-underline-offset: 3px; }
+.tvs .pick:hover { background: none; color: var(--text); }
 .button.plain { margin: 0; background: #2c2e33; color: var(--text); font-weight: 550; } .button.plain:hover { background: #383b41; }
 input[type=checkbox] { display: inline-block; width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
 .check { display: flex; align-items: flex-start; gap: 13px; color: var(--text); font-size: 1rem; cursor: pointer; }
@@ -208,7 +229,7 @@ dialog .actions { justify-content: flex-end; margin-top: 24px; }
 @media (hover: hover) and (min-width: 700px) { .wide { display: block; } }
 @media (max-width: 700px) {
   header, main { padding-inline: 16px; }
-  header { height: 62px; gap: 14px; } .disk { margin-left: auto; } .gear { display: none; }
+  header { height: 62px; gap: 14px; } .disk { margin-left: auto; } .gear { display: none; } .me { margin: 0; } .me .avatar { width: 34px; }
   main { padding-bottom: 24px; } footer { padding: 0 16px 104px; }
   section { margin-bottom: 36px; }
   /* Bară plutitoare în stânga și „Adaugă” singur, rotund, în dreapta. */

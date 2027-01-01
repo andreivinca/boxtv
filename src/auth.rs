@@ -20,7 +20,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use sha_crypt::{PasswordVerifier, ShaCrypt};
 
-use crate::db::{Db, now};
+use crate::avatars;
+use crate::db::{Db, Person, now};
 use crate::web::{self, Failure, Fields, Reply, bad, blocking, field};
 
 /// Utilizatorul cu care s-a intrat. Numele gol e parola comună, valabilă cu orice nume.
@@ -81,6 +82,12 @@ pub fn secret<'a>(f: &'a Fields, key: &str) -> &'a str {
     f.get(key).map_or("", |p| p.as_str())
 }
 
+/// Parola nouă, scrisă de două ori la fel.
+fn twice(f: &Fields) -> Reply<&str> {
+    let password = secret(f, "password");
+    if password != secret(f, "again") { Err(bad("Parolele noi nu sunt la fel")) } else { Ok(password) }
+}
+
 impl Auth {
     pub fn new(db: Db) -> Result<Self> {
         // 32 de semne, deci fiecare octet dă o alegere uniformă.
@@ -95,7 +102,7 @@ impl Auth {
     /// Utilizatorul căruia îi aparține parola, dacă e corectă.
     pub fn accepts(&self, name: &str, given: &str) -> Result<Option<User>> {
         let users = self.db.users()?;
-        let found = users.iter().find(|u| u.0 == name).or_else(|| users.iter().find(|u| u.0.is_empty()));
+        let found = users.iter().find(|u| u.0.to_lowercase() == name.to_lowercase()).or_else(|| users.iter().find(|u| u.0.is_empty()));
         // După schimbarea parolei rezumatul diferă, deci cea veche nu mai trece de aici.
         let seen = |user: &str, hash: &str| {
             self.known.lock().unwrap().get(user).is_some_and(|(p, h)| h == hash && same(p.as_bytes(), given.as_bytes()))
@@ -132,15 +139,72 @@ impl Auth {
         self.set("", secret(f, "password"))
     }
 
-    /// Fiecare își schimbă doar parola lui, dacă o știe pe cea actuală.
-    pub fn change(&self, user: &str, f: &Fields) -> Reply<()> {
-        if self.has_password()? && self.accepts(user, secret(f, "current"))?.is_none_or(|u| u.0 != user) {
-            return Err(Failure(StatusCode::FORBIDDEN, "Parola actuală nu este corectă".into()));
+    pub fn profile(&self, id: i64) -> Reply<Person> {
+        let found = self.db.profiles()?.into_iter().find(|p| p.id == id);
+        found.ok_or_else(|| Failure(StatusCode::NOT_FOUND, "Profilul nu există".into()))
+    }
+
+    /// Oricine din casă poate schimba orice parolă, dacă o confirmă cu a lui.
+    /// Întoarce cookie-ul nou când și-o schimbă pe a sa; celelalte dispozitive ale profilului ies din cont.
+    pub fn change(&self, me: &str, id: i64, f: &Fields) -> Reply<Option<Cookie>> {
+        let profile = self.profile(id)?;
+        if self.accepts(me, secret(f, "current"))?.is_none_or(|u| u.0 != me) {
+            return Err(Failure(StatusCode::FORBIDDEN, "Parola ta actuală nu este corectă".into()));
         }
-        if secret(f, "password") != secret(f, "again") {
-            return Err(bad("Parolele noi nu sunt la fel"));
+        self.set(&profile.name, twice(f)?)?;
+        if profile.name == me {
+            return Ok(Some(self.remember_only(me)?));
         }
-        self.set(user, secret(f, "password"))
+        self.db.delete_sessions(&profile.name, now() - KEEP)?;
+        Ok(None)
+    }
+
+    /// Primul profil îl conectează și pe cel care l-a făcut.
+    pub fn create(&self, f: &Fields) -> Reply<Option<Cookie>> {
+        let (name, avatar) = self.described(f, None)?;
+        let password = twice(f)?;
+        let first = !self.has_password()?;
+        self.set(&name, password)?;
+        let id = self.db.profiles()?.into_iter().find(|p| p.name == name).map_or(0, |p| p.id);
+        self.db.save_profile(id, &name, &avatar)?;
+        if !first {
+            return Ok(None);
+        }
+        // Conectările făcute cu codul din terminal nu mai sunt valabile.
+        self.db.delete_sessions("", now() - KEEP)?;
+        Ok(Some(self.remember(&name)?))
+    }
+
+    pub fn describe(&self, id: i64, f: &Fields) -> Reply<()> {
+        let (name, avatar) = self.described(f, Some(&self.profile(id)?))?;
+        Ok(self.db.save_profile(id, &name, &avatar)?)
+    }
+
+    pub fn delete(&self, me: &str, id: i64) -> Reply<()> {
+        if self.profile(id)?.name == me {
+            return Err(bad("Nu îți poți șterge propriul profil"));
+        }
+        Ok(self.db.delete_profile(id)?)
+    }
+
+    /// Numele și avatarul din formular.
+    fn described(&self, f: &Fields, old: Option<&Person>) -> Reply<(String, String)> {
+        let (name, avatar) = (field(f, "name"), field(f, "avatar"));
+        // Parola aleasă la pregătire nu are nume până nu i se dă unul.
+        if name.is_empty() && old.is_none_or(|p| !p.name.is_empty()) {
+            return Err(bad("Scrie un nume"));
+        }
+        if name.chars().count() > 30 || name.chars().any(|c| c.is_control() || c == ':') {
+            return Err(bad("Numele are cel mult 30 de caractere, fără „:”"));
+        }
+        let taken = |p: &Person| old.is_none_or(|o| o.id != p.id) && p.name.to_lowercase() == name.to_lowercase();
+        if self.db.profiles()?.iter().any(taken) {
+            return Err(bad("Există deja un profil cu acest nume"));
+        }
+        if !avatars::exists(avatar) {
+            return Err(bad("Alege un avatar"));
+        }
+        Ok((name.into(), avatar.into()))
     }
 
     /// Conectează dispozitivul și întoarce cookie-ul lui. În bază ajunge doar rezumatul.
@@ -250,7 +314,7 @@ async fn layer(State(auth): State<Arc<Auth>>, ConnectInfo(peer): ConnectInfo<Soc
             return Ok(Err(Json(json!({"error": "Trebuie să intri din nou. Reîncarcă pagina."})).into_response()));
         }
         let users = auth.db.users()?;
-        let page = web::bare_page("login.html", context! { code => users.is_empty(), named => users.iter().any(|u| !u.0.is_empty()) })?;
+        let page = web::bare_page("login.html", context! { code => users.is_empty(), named => users.iter().any(|u| !u.0.is_empty()), shared => users.iter().any(|u| u.0.is_empty()) })?;
         Ok(Err(page.into_response()))
     })
     .await;
@@ -288,10 +352,10 @@ mod tests {
         assert!(a.first(&form("", "scurt", "")).is_err() && !a.has_password().unwrap());
         a.first(&form("", "parola veche", "")).ok().unwrap();
         assert!(ok("parola veche") && ok("parola veche") && !ok(&a.code) && !ok("parola vech"));
-        assert!(a.change("", &form("gresita", "parola nouă", "parola nouă")).is_err());
-        assert!(a.change("", &form("parola veche", "scurt", "scurt")).is_err());
-        assert!(a.change("", &form("parola veche", "parola nouă", "parola noua")).is_err() && ok("parola veche"));
-        a.change("", &form("parola veche", "parola nouă", "parola nouă")).ok().unwrap();
+        assert!(a.change("", 1, &form("gresita", "parola nouă", "parola nouă")).is_err());
+        assert!(a.change("", 1, &form("parola veche", "scurt", "scurt")).is_err());
+        assert!(a.change("", 1, &form("parola veche", "parola nouă", "parola noua")).is_err() && ok("parola veche"));
+        a.change("", 1, &form("parola veche", "parola nouă", "parola nouă")).ok().unwrap();
         assert!(!ok("parola veche") && ok("parola nouă"));
         assert!(Auth::new(db).unwrap().accepts("", "parola nouă").unwrap().is_some());
     }
@@ -332,9 +396,41 @@ mod tests {
         let a = Auth::new(db).unwrap();
         assert_eq!(a.accepts("ana", "parola veche").unwrap(), Some(User("ana".into())));
         assert!(a.accepts("altul", "parola veche").unwrap().is_none() && a.accepts("", "parola veche").unwrap().is_none());
-        a.change("ana", &form("parola veche", "parola nouă", "parola nouă")).ok().unwrap();
+        a.change("ana", 1, &form("parola veche", "parola nouă", "parola nouă")).ok().unwrap();
         assert!(a.accepts("ana", "parola veche").unwrap().is_none() && a.accepts("ana", "parola nouă").unwrap().is_some());
         assert!(a.accepts("ion", "parola veche").unwrap().is_some() && a.accepts("ion", "parola nouă").unwrap().is_none());
+        // Pe a altcuiva o schimbă confirmând cu parola proprie, nu cu a lui.
+        assert!(a.change("ana", 2, &form("parola veche", "parola trei", "parola trei")).is_err());
+        assert!(a.change("ana", 2, &form("parola nouă", "parola trei", "parola trei")).ok().unwrap().is_none());
+        assert!(a.accepts("ion", "parola trei").unwrap().is_some() && a.accepts("Ana", "parola nouă").unwrap().is_some());
+    }
+
+    #[test]
+    fn profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("a.db")).unwrap();
+        let a = Auth::new(db.clone()).unwrap();
+        let fields = |name: &str, avatar: &str| -> Fields {
+            [("name", name), ("avatar", avatar), ("password", "parola lunga"), ("again", "parola lunga")].map(|(k, v)| (k.into(), v.into())).into()
+        };
+        for (name, avatar) in [("", "urs"), ("a:b", "urs"), ("Ana", "nimic")] {
+            assert!(a.create(&fields(name, avatar)).is_err());
+        }
+        // Doar primul profil conectează dispozitivul.
+        assert!(a.create(&fields("Ana", "urs")).ok().unwrap().is_some() && a.create(&fields("Ion", "robot")).ok().unwrap().is_none());
+        assert!(a.create(&fields("ana", "robot")).is_err());
+        let cookie = a.remember("Ana").unwrap()[0].1.clone();
+        let token = cookie.split(['=', ';']).nth(1).unwrap();
+        assert!(a.describe(1, &fields("ION", "urs")).is_err());
+        a.describe(1, &fields("Ioana", "luna")).ok().unwrap();
+        assert_eq!(a.session(token).unwrap().unwrap().0, User("Ioana".into()));
+        assert!(a.accepts("Ioana", "parola lunga").unwrap().is_some() && a.accepts("Ana", "parola lunga").unwrap().is_none());
+        assert!(a.delete("Ioana", 1).is_err());
+        a.delete("Ion", 1).ok().unwrap();
+        assert!(a.session(token).unwrap().is_none() && db.profiles().unwrap().len() == 1);
+        // Un profil fără avatar îl primește pe primul liber.
+        db.set_password("Dan", "x").unwrap();
+        assert_eq!(db.profiles().unwrap()[1].avatar, "pisica");
     }
 
     #[test]

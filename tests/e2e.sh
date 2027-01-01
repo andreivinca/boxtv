@@ -91,7 +91,7 @@ check "duplicatul e recunoscut" jq -e .duplicate <<<"$(api -F lang=rum -F "file=
 check "duplicatul nu schimbă limba" test "$(sql 'SELECT sub_lang FROM torrents')" = eng
 rpc "{\"method\":\"torrent-verify\",\"arguments\":{\"ids\":[\"$hash\"]}}" >/dev/null
 until_ok "E01 gata pe TV în timp ce E02 lipsește" state E01 ready
-check "calea din meniul TV" test "$(sql "SELECT tv_path FROM media WHERE rel_path LIKE '%E01%'")" = "testdev → TV → Seriale → Show → Sezonul 01 → E01 - Pilot"
+check "calea din meniul TV" test "$(sql "SELECT tv_path FROM media WHERE rel_path LIKE '%E01%'")" = "testdev → TV → Seriale → Show → Sezonul 01 → Show S01E01 - Pilot · IMDb 7,6"
 check "E02 nu e gata" state E02 new
 check "E02 apare pe pagina serialului cât se descarcă" grep -q "Second" <<<"$(curl -fsS "$ui/serial/Show")"
 until_ok "E02 are prioritate mare" jq -e '[.arguments.torrents[0].fileStats[].priority] | .[1]==1 and .[2]==0' <<<"$(files)"
@@ -165,6 +165,9 @@ check "nota episodului" page /serial/Alt%20Serial "★</i>6,1"
 tsv ratings 'tt2\t6.9\t100' 'tt21\t7.2\t50' 'tt3\t5.5\t9'
 api -d '' "$ui/api/media/$(mid E02)/rating"; echo
 until_ok "nota actualizată din meniu" page /serial/Alt%20Serial "★</i>7,2"
+until_ok "nota ajunge în titlul de pe televizor" eval 'dlna_titles | grep -q "Alt Serial S01E01 - Pilot · IMDb 7,2"'
+until_ok "filmul are nota în titlu" eval 'dlna_titles | grep -q "Some Movie (2020) · IMDb 5,5"'
+until_ok "calea afișată e cea de pe televizor" eval '[[ $(col E01 state,tv_path) == ready*IMDb\ 7,2 ]]'
 check "serial inexistent → Acasă" test "$(curl -s -o /dev/null -w "%{http_code}" "$ui/serial/Nimic")" = 303
 check "fără antet, cererea e respinsă" test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ui/api/media/1/delete")" = 403
 say "Ștergerea originalelor"
@@ -206,15 +209,16 @@ check "fișierul și dosarul au dispărut" test ! -e "$d/complete/TV/Filme"
 say "Parole, în spatele unui proxy"
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 check "fără parolă, prin proxy nu se intră" test "$(code -H 'X-Forwarded-For: 192.168.1.9' "$ui/")" = 401
-for u in ana ion; do sql "INSERT INTO users VALUES('$u','$(openssl passwd -6 "parola $u")')"; done
+for u in ana ion; do sql "INSERT INTO users(name,password) VALUES('$u','$(openssl passwd -6 "parola $u")')"; done
 check "cu parole, nici local nu se intră fără" test "$(code "$ui/")" = 401
 check "parola adusă din nginx merge" test "$(code -u 'ana:parola ana' "$ui/")" = 200
 check "parola altuia nu merge" test "$(code -u 'ana:parola ion' "$ui/")" = 401
-check "pagina arată utilizatorul" grep -q 'pentru ana' <<<"$(curl -fsS -u 'ana:parola ana' "$ui/setari/securitate")"
-change() { code -u "ana:parola ana" -H 'X-BoxTV: 1' --data-urlencode "current=$1" -d 'password=alta parola&again=alta parola' "$ui/api/settings/password"; }
+check "pagina arată utilizatorul" grep -q 'aria-label="Profilul ana"' <<<"$(curl -fsS -u 'ana:parola ana' "$ui/setari/securitate")"
+change() { code -u "ana:parola ana" -H 'X-BoxTV: 1' --data-urlencode "current=$1" -d 'password=alta parola&again=alta parola' "$ui/api/profile/1/password"; }
 check "parola actuală greșită e refuzată" test "$(change gresita)" = 403
 check "parola se schimbă" test "$(change 'parola ana')" = 200
 check "merge doar cea nouă" test "$(code -u 'ana:parola ana' "$ui/")$(code -u 'ana:alta parola' "$ui/")" = 401200
+check "profil nou, din pagină" test "$(code -u "ana:alta parola" -H "X-BoxTV: 1" -d "name=dan&avatar=robot&password=parola dan&again=parola dan" "$ui/api/profile/nou")$(code -u "dan:parola dan" "$ui/")" = 200200
 check "celălalt utilizator nu e atins" test "$(code -u 'ion:parola ion' "$ui/")" = 200
 login() { code -c "$root/$1" -H 'X-BoxTV: 1' --data-urlencode "username=$2" --data-urlencode "password=$3" "$ui/api/login"; }
 check "pagina de intrare în locul ferestrei din browser" bash -c "curl -si '$ui/' | grep -q 'data-save=\"/api/login\"' && ! curl -si '$ui/' | grep -qi www-authenticate"
@@ -224,7 +228,7 @@ check "intră o dată pe două dispozitive" test "$(login telefon ana 'alta paro
 web_pid=$web; kill "$web_pid"; wait "$web_pid" || true; "$bin" web >>"$root/web.log" 2>&1 & web=$!
 until_ok "rămâne conectat și după repornirea BoxTV" curl -fsS -b "$root/telefon" "$ui/"
 check "tokenul nu e în bază" test -z "$(sql "SELECT 1 FROM sessions WHERE token='$(awk '$6=="boxtv"{print $7}' "$root/telefon")'")"
-check "schimb parola de pe telefon" test "$(code -b "$root/telefon" -c "$root/telefon" -H 'X-BoxTV: 1' -d 'current=alta parola&password=parola trei&again=parola trei' "$ui/api/settings/password")" = 200
+check "schimb parola de pe telefon" test "$(code -b "$root/telefon" -c "$root/telefon" -H 'X-BoxTV: 1' -d 'current=alta parola&password=parola trei&again=parola trei' "$ui/api/profile/1/password")" = 200
 check "telefonul rămâne, laptopul iese" test "$(code -b "$root/telefon" "$ui/")$(code -b "$root/laptop" "$ui/")" = 200401
 check "ieșirea din cont" test "$(code -b "$root/telefon" -H 'X-BoxTV: 1' -d '' "$ui/api/settings/logout")$(code -b "$root/telefon" "$ui/")" = 200401
 check "parola uitată se șterge din terminal" "$bin" parola

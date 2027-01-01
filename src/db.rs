@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::Serialize;
 
+use crate::avatars::AVATARS;
 use crate::tv::{self, Profile, Tv};
 
 const SCHEMA: &str = "
@@ -166,6 +167,27 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
+/// Cine folosește BoxTV.
+#[derive(Debug, Clone, Serialize)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    pub avatar: String,
+}
+
+/// Fiecare profil fără avatar îl primește pe primul nefolosit.
+fn fill_avatars(con: &Connection) -> Result<()> {
+    let list = |sql: &str| -> Result<Vec<String>> {
+        Ok(con.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    };
+    for user in list("SELECT name FROM users WHERE avatar='' ORDER BY rowid")? {
+        let used = list("SELECT avatar FROM users")?;
+        let free = AVATARS.iter().find(|a| !used.iter().any(|u| u == a.0)).unwrap_or(&AVATARS[0]);
+        con.execute("UPDATE users SET avatar=?2 WHERE name=?1", [&user, free.0])?;
+    }
+    Ok(())
+}
+
 /// Web și worker sunt procese separate; fiecare operație își deschide conexiunea.
 #[derive(Clone)]
 pub struct Db(PathBuf);
@@ -187,11 +209,13 @@ impl Db {
             ("media", "subs", "TEXT NOT NULL DEFAULT ''"),
             ("media", "duration", "INTEGER NOT NULL DEFAULT 0"),
             ("torrents", "delete_original", "INTEGER NOT NULL DEFAULT 1"),
+            ("users", "avatar", "TEXT NOT NULL DEFAULT ''"),
         ] {
             if con.prepare(&format!("SELECT {column} FROM {table}")).is_err() {
                 con.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"), [])?;
             }
         }
+        fill_avatars(&con)?;
         if con.query_row("SELECT count(*) FROM tvs", [], |r| r.get::<_, i64>(0))? == 0 {
             // Instalările existente au pregătit până acum pentru Philips.
             let used: bool = con.query_row("SELECT EXISTS (SELECT 1 FROM media) OR EXISTS (SELECT 1 FROM torrents)", [], |r| r.get(0))?;
@@ -249,8 +273,33 @@ impl Db {
     }
 
     pub fn set_password(&self, user: &str, hash: &str) -> Result<()> {
-        self.run("INSERT OR REPLACE INTO users(name,password) VALUES(?1,?2)", [user, hash])?;
-        Ok(())
+        let con = self.connect()?;
+        con.execute("INSERT INTO users(name,password) VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET password=excluded.password", [user, hash])?;
+        fill_avatars(&con)
+    }
+
+    pub fn profiles(&self) -> Result<Vec<Person>> {
+        let con = self.connect()?;
+        let mut query = con.prepare("SELECT rowid,name,avatar FROM users ORDER BY rowid")?;
+        let rows = query.query_map([], |r| Ok(Person { id: r.get(0)?, name: r.get(1)?, avatar: r.get(2)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Conectările profilului îl urmează sub numele nou.
+    pub fn save_profile(&self, id: i64, name: &str, avatar: &str) -> Result<()> {
+        let mut con = self.connect()?;
+        let change = con.transaction()?;
+        change.execute("UPDATE sessions SET user=?2 WHERE user=(SELECT name FROM users WHERE rowid=?1)", params![id, name])?;
+        change.execute("UPDATE users SET name=?2, avatar=?3 WHERE rowid=?1", params![id, name, avatar])?;
+        Ok(change.commit()?)
+    }
+
+    pub fn delete_profile(&self, id: i64) -> Result<()> {
+        let mut con = self.connect()?;
+        let change = con.transaction()?;
+        change.execute("DELETE FROM sessions WHERE user=(SELECT name FROM users WHERE rowid=?1)", [id])?;
+        change.execute("DELETE FROM users WHERE rowid=?1", [id])?;
+        Ok(change.commit()?)
     }
 
     pub fn forget_passwords(&self) -> Result<()> {
