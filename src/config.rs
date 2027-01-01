@@ -13,8 +13,6 @@ pub const DLNA_PORT: u16 = 8792;
 #[derive(Clone)]
 pub struct Config {
     pub downloads: PathBuf,
-    pub complete: PathBuf,
-    pub incomplete: PathBuf,
     pub library: PathBuf,
     pub work: PathBuf,
     pub db: PathBuf,
@@ -38,7 +36,7 @@ impl Config {
     pub fn load() -> Result<Self> {
         let home = PathBuf::from(env::var("HOME").context("HOME lipsește")?);
         let path = |name: &str, default: PathBuf| env::var(name).map_or(default, PathBuf::from);
-        let media = path("BOXTV_MEDIA", home.join("media"));
+        let media = path("BOXTV_MEDIA", home.join("boxtv"));
         let mut cfg = Self::at(&media.canonicalize().with_context(|| format!("Nu găsesc {}", media.display()))?);
         cfg.db = path("BOXTV_DB", home.join(".local/state/boxtv/boxtv.db"));
         cfg.legacy_units = var("BOXTV_LEGACY_UNITS", "philips-tv.timer philips-tv.service")
@@ -62,8 +60,6 @@ impl Config {
     pub fn standalone(folder: &Path, data: &Path) -> Result<Self> {
         let downloads = folder.join(".descarcari");
         Self {
-            complete: downloads.join("complete"),
-            incomplete: downloads.join("incomplete"),
             library: folder.join("TV"),
             rpc_root: downloads.clone(),
             downloads,
@@ -79,11 +75,9 @@ impl Config {
     pub fn at(media: &Path) -> Self {
         let downloads = media.join("downloads");
         Self {
-            complete: downloads.join("complete"),
-            incomplete: downloads.join("incomplete"),
-            library: downloads.join("complete/TV"),
+            library: media.join("TV"),
             downloads,
-            work: media.join("tv-work"),
+            work: media.join("work"),
             db: media.join("boxtv.db"),
             legacy_units: vec![],
             rpc_url: "http://127.0.0.1:9091/transmission/rpc".into(),

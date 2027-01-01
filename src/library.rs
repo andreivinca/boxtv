@@ -69,13 +69,18 @@ fn title_file(m: &Media) -> String {
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<movie><title>{title}</title></movie>\n")
 }
 
-/// Fișierul original complet, oriunde l-a mutat Transmission.
+/// Dosarele în care pot fi fișierele torrentului. În `incomplete` sunt descărcările începute cu BoxTV 0.0.2 sau mai vechi.
+fn roots(cfg: &Config, t: &Torrent) -> Vec<PathBuf> {
+    let own = Path::new(&t.download_dir).strip_prefix(&cfg.rpc_root).ok().map(|p| cfg.downloads.join(p));
+    own.into_iter().chain([cfg.downloads.clone(), cfg.downloads.join("incomplete")]).collect()
+}
+
+/// Fișierul original complet; cât se descarcă, numele lui se termină în `.part`.
 pub fn source(cfg: &Config, t: &Torrent, rel: &str, size: i64) -> Option<PathBuf> {
     if !names::is_relative(rel) {
         return None;
     }
-    let own = Path::new(&t.download_dir).strip_prefix(&cfg.rpc_root).ok().map(|p| cfg.downloads.join(p));
-    own.iter().chain([&cfg.complete, &cfg.incomplete]).map(|root| root.join(rel)).find(|p| {
+    roots(cfg, t).iter().map(|root| root.join(rel)).find(|p| {
         p.canonicalize().is_ok_and(|real| real == *p)
             && p.starts_with(&cfg.downloads)
             && !p.starts_with(&cfg.library)
@@ -185,8 +190,8 @@ pub fn finish_reannounce(cfg: &Config, db: &Db) -> Result<()> {
 
 /// Octeți care mai trebuie alocați pentru descărcări; fișierele `.part` pot fi rarefiate.
 pub fn pending(cfg: &Config, torrents: &[Torrent]) -> i64 {
-    let allocated = |name: &str| {
-        [&cfg.incomplete, &cfg.complete]
+    let allocated = |roots: &[PathBuf], name: &str| {
+        roots
             .iter()
             .flat_map(|root| [root.join(format!("{name}.part")), root.join(name)])
             .find_map(|p| p.metadata().ok())
@@ -194,9 +199,11 @@ pub fn pending(cfg: &Config, torrents: &[Torrent]) -> i64 {
     };
     torrents
         .iter()
-        .flat_map(|t| t.files.iter().zip(&t.file_stats))
-        .filter(|(f, s)| s.wanted && f.done < f.length)
-        .map(|(f, _)| (f.length - allocated(&f.name)).max(0))
+        .map(|t| {
+            let roots = roots(cfg, t);
+            let missing = t.files.iter().zip(&t.file_stats).filter(|(f, s)| s.wanted && f.done < f.length);
+            missing.map(|(f, _)| (f.length - allocated(&roots, &f.name)).max(0)).sum::<i64>()
+        })
         .sum()
 }
 

@@ -7,19 +7,19 @@ BoxTV va fi interfața web prin care adăugăm un film sau un sezon de pe laptop
 1. Deschid BoxTV și lipesc un magnet sau aleg un fișier `.torrent`. Pe laptop pot folosi și drag & drop.
 2. Pentru un sezon, aleg episodul de la care vreau să încep și limba preferată pentru subtitrări. Implicit alegem primul episod și engleza.
 3. Văd progresul pentru fiecare episod. Dacă episodul 1 e complet, îl pregătim imediat, chiar dacă restul sezonului încă se descarcă.
-4. Când apare „Gata pe TV”, văd calea exactă din meniul televizorului, de exemplu `boxdev → Seriale → Silo → Sezonul 03 → E01`.
+4. Când apare „Gata pe TV”, văd calea exactă din meniul televizorului, de exemplu `BoxTV → Seriale → Silo → Sezonul 03 → E01`.
 5. După vizionare apăs „Șterge”: dispar fișierul și titlul. Dacă am ales să păstrez originalul, îl pot pregăti din nou.
 
 ## Ce funcționează deja pe boxdev
 
 | Componentă | Rol actual |
 | --- | --- |
-| `~/media/compose.yaml` | Rulează Transmission și ReadyMedia în Docker Compose. |
+| `~/boxtv/compose.yaml` | Rulează Transmission și ReadyMedia în Docker Compose. |
 | Transmission | API local la `http://127.0.0.1:9091/transmission/rpc`. Accesibil doar de pe `boxdev`; interfața web din rețea a fost scoasă, iar BoxTV o înlocuiește. |
-| `~/media/downloads/{incomplete,complete}` | Un episod terminat poate rămâne în `incomplete` până se termină sezonul. Fișierele în lucru au extensia `.part`. |
-| `~/media/tv-work/prepare.py` | Verifică fișierele finalizate prin Transmission, pregătește MP4 și SRT și ține evidența în `published.json`. |
-| `philips-tv.timer` | Serviciu systemd al utilizatorului. Verifică descărcările la aproximativ un minut după fiecare rulare. |
-| ReadyMedia / MiniDLNA | Publică fișierele în rețeaua locală sub numele `boxdev`. Copiile pregătite apar momentan în `~/media/downloads/complete/TV`. |
+| `~/boxtv/downloads` | Descărcările. Fișierele neterminate au extensia `.part`; un episod terminat se pregătește fără să aștepte restul sezonului, iar copia gata ajunge în `~/boxtv/TV`. |
+| `~/boxtv/work` | Conversiile în lucru. |
+| `~/boxtv/config` | Setările Transmission și ReadyMedia. |
+| ReadyMedia / MiniDLNA | Publică fișierele în rețeaua locală sub numele `BoxTV`. Pe televizor apare doar biblioteca pregătită, `~/boxtv/TV`, direct cu Filme și Seriale. |
 
 Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză. Primul episod complet a fost publicat și verificat prin DLNA. Compatibilitatea altor formate trebuie testată separat.
 
@@ -47,7 +47,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 
 ## Reguli de automatizare
 
-1. Identificăm fiecare fișier prin hash-ul torrentului și indexul din Transmission. Păstrăm asocierea când sezonul se mută în `complete`.
+1. Identificăm fiecare fișier prin hash-ul torrentului și indexul din Transmission.
 2. Pentru seriale, ordonăm numeric după sezon și episod. Dăm prioritate mare următorului episod selectat. Când se termină, promovăm următorul. Respectăm fișierele deselectate și prioritățile manuale. Ordinea efectivă depinde și de disponibilitatea datelor la ceilalți participanți.
 3. Procesăm doar fișiere complete, cu dimensiunea verificată. Ignorăm `.part`, mostrele și propriile rezultate. Evităm două conversii simultane pe server.
 4. Inspectăm sursa cu FFprobe și o comparăm cu profilul televizorului ales în Setări: ce e acceptat se copiază, restul trece prin comanda de conversie a profilului. Comanda rulează fără shell, în dosarul temporar al lucrării, și nu poate conține căi; la salvare o încercăm pe o secundă de imagine generată. Dacă profilul nu are comandă pentru imagine, titlul cere atenție. Pentru profilul 4K testat copiem fluxul HEVC compatibil HDR10 în MP4 cu eticheta `hvc1`, eliminăm metadatele Dolby Vision și convertim sunetul în AAC stereo. Excepție: Dolby Vision profil 5 nu are strat HDR10, așa că îl păstrăm în MP4 cu eticheta `dvh1`, variantă care pornește pe Philips (ca MKV nu pornește). Dolby Vision fără strat compatibil nu se convertește, pentru că ar ieși cu culori greșite.
@@ -94,10 +94,6 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 
 Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Primul episod apare pe Philips cu sunet și subtitrare engleză în timp ce al doilea se descarcă. După terminarea sezonului și repornirea serviciilor, fiecare episod apare o singură dată. Șterg copia TV a primului episod și verific că originalul rămâne pe disc dacă am ales să-l păstrez.
 
-## Revenire la configurația actuală
-
-Înaintea migrării salvăm configurația Compose, setările ReadyMedia, serviciile systemd și istoricul procesării. La nevoie oprim BoxTV și noul proces de conversie, restaurăm configurația salvată și reactivăm `philips-tv.timer`. Toți pașii sunt în `deploy/rollback.sh`, iar copia de siguranță în `~/media/backup-boxtv`. Descărcările și originalele rămân pe disc.
-
 ## Operare
 
 | Comandă | Efect |
@@ -105,9 +101,7 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 | `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
 | `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
 | `tests/setup.sh debian`, `tests/setup.sh arch` | Instalarea de la zero într-un container curat, cu comanda afișată în pagină. |
-| `git tag v0.0.3 && git push origin v0.0.3` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
+| `git tag v0.0.4 && git push origin v0.0.4` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
 | `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |
-| `deploy/dlna-library.sh on` | Pe TV rămâne doar biblioteca pregătită. De rulat după verificarea pe Philips; `off` revine. |
-| `deploy/rollback.sh` | Oprește BoxTV și reactivează automatizarea veche. |
 | `cargo test`, `tests/e2e.sh` | Testele unitare și testul de acceptanță, pe containere izolate. |
 | `journalctl --user -u boxtv-worker -f` | Jurnalul procesării. |

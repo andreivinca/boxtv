@@ -78,13 +78,13 @@ check "parola nu e în settings.json" bash -c "! grep -q password /home/ana/.loc
 
 echo "== Primul film"
 f="/home/ana/Filmele mele"
-as mkdir -p "$f/.descarcari/complete"
-as ffmpeg -v error -f lavfi -i testsrc2=s=640x360:d=5 -f lavfi -i sine=d=5 -c:v libx264 -pix_fmt yuv420p -c:a ac3 "$f/.descarcari/complete/Some.Movie.2020.mkv"
-as transmission-create -o /tmp/film.torrent "$f/.descarcari/complete/Some.Movie.2020.mkv" >/dev/null
+as mkdir -p "$f/.descarcari"
+as ffmpeg -v error -f lavfi -i testsrc2=s=640x360:d=5 -f lavfi -i sine=d=5 -c:v libx264 -pix_fmt yuv420p -c:a ac3 "$f/.descarcari/Some.Movie.2020.mkv"
+as transmission-create -o /tmp/film.torrent "$f/.descarcari/Some.Movie.2020.mkv" >/dev/null
 check "torrentul e primit" test "$(code "${me[@]}" -H 'X-BoxTV: 1' -F lang=none -F file=@/tmp/film.torrent $ui/api/add)" = 200
 out="$f/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
 until_ok "filmul ajunge în biblioteca TV" test -f "$out"
-until_ok "originalul și torrentul dispar după ce filmul e văzut prin DLNA" test ! -e "$f/.descarcari/complete/Some.Movie.2020.mkv"
+until_ok "originalul și torrentul dispar după ce filmul e văzut prin DLNA" test ! -e "$f/.descarcari/Some.Movie.2020.mkv"
 check "copia rămâne" ffprobe -v error "$out"
 check "ReadyMedia se numește BoxTV" bash -c "curl -fsS http://127.0.0.1:8792/rootDesc.xml | grep -q '<friendlyName>BoxTV'"
 

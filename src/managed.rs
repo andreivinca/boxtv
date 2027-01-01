@@ -90,7 +90,7 @@ impl Service {
         let mut c = Command::new(program);
         c.arg("-f").arg("-g").arg(data.join("transmission"));
         c.args(["-T", "-r", "127.0.0.1", "-a", "127.0.0.1", "-p", &RPC_PORT.to_string(), "-P", &PEER_PORT.to_string()]);
-        c.arg("-w").arg(&cfg.complete).arg("--incomplete-dir").arg(&cfg.incomplete);
+        c.arg("-w").arg(&cfg.downloads).arg("--no-incomplete-dir");
         self.keep(c, "")
     }
 

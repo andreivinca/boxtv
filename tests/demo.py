@@ -49,7 +49,7 @@ def torrent(h, t):
         "hashString": h, "name": "Serial.Demo.S01" if h == SHOW else "Film.Demo.2024",
         "status": 4 if left else 0, "percentDone": 1 - left / total, "leftUntilDone": int(left),
         "rateDownload": int(size / DOWNLOAD / 12) if left else 0, "eta": int((end - t) * 12) if left else -1,
-        "error": 0, "errorString": "", "downloadDir": "/downloads/complete", "sizeWhenDone": total,
+        "error": 0, "errorString": "", "downloadDir": "/downloads", "sizeWhenDone": total,
         "metadataPercentComplete": 1, "addedDate": 2 if h == SHOW else 1, "peersSendingToUs": 14,
         "files": [{"name": f"{i}.mkv", "length": size, "bytesCompleted": int(size * d)} for i, d in enumerate(done)],
         "fileStats": [{"priority": 0, "wanted": True} for _ in files],
@@ -167,7 +167,7 @@ def live():
 def main():
     listen = sys.argv[1] if len(sys.argv) > 1 else "127.0.0.1:18791"
     tmp = Path(tempfile.mkdtemp(prefix="boxtv-demo-"))
-    (tmp / "downloads/complete/TV").mkdir(parents=True)
+    for folder in ("TV", "downloads"): (tmp / folder).mkdir(parents=True)
     (tmp / "state/stills").mkdir(parents=True)
     rpc = ThreadingHTTPServer(("127.0.0.1", 0), Rpc)
     threading.Thread(target=rpc.serve_forever, daemon=True).start()

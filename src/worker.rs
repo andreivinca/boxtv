@@ -640,7 +640,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = crate::config::Config::at(&dir.path().canonicalize().unwrap());
         cfg.rpc_url = "http://127.0.0.1:1".into();
-        for d in [&cfg.library, &cfg.incomplete, &cfg.work] {
+        for d in [&cfg.library, &cfg.downloads, &cfg.work] {
             fs::create_dir_all(d).unwrap();
         }
         (dir, App::new(cfg).unwrap())
@@ -651,7 +651,7 @@ mod tests {
         Torrent {
             hash: "h".into(), name: "Show.S01".into(), status: 4, percent_done: 0.5, left_until_done: 1,
             rate_download: 0, eta: -1, error: 0, error_string: String::new(),
-            download_dir: "/downloads/complete".into(),
+            download_dir: "/downloads".into(),
             files: files.iter().map(|f| File { name: f.0.into(), length: 5, done: f.1 }).collect(),
             file_stats: files.iter().map(|f| Stat { priority: f.2, wanted: f.3 }).collect(),
             size_when_done: 1, metadata_percent_complete: 1.0, added_date: 0, peers_sending_to_us: 0,
@@ -709,12 +709,12 @@ mod tests {
         let states: Vec<_> = app.db.of_torrent("h").unwrap().into_iter().map(|m| m.state).collect();
         assert_eq!(states, ["indexing", "deleted"]);
         assert!(queue(&app, std::slice::from_ref(&t)).unwrap().is_empty());
-        let old = app.cfg.incomplete.join("Show.S01");
-        fs::create_dir(&old).unwrap();
-        fs::write(app.cfg.incomplete.join(rel), "12345").unwrap();
-        assert_eq!(library::source(&app.cfg, &t, rel, 5), Some(app.cfg.incomplete.join(rel)));
-        fs::rename(old, app.cfg.complete.join("Show.S01")).unwrap();
-        assert_eq!(library::source(&app.cfg, &t, rel, 5), Some(app.cfg.complete.join(rel)));
+        let old = app.cfg.downloads.join("incomplete");
+        fs::create_dir_all(old.join("Show.S01")).unwrap();
+        fs::write(old.join(rel), "12345").unwrap();
+        assert_eq!(library::source(&app.cfg, &t, rel, 5), Some(old.join(rel)));
+        fs::rename(old.join("Show.S01"), app.cfg.downloads.join("Show.S01")).unwrap();
+        assert_eq!(library::source(&app.cfg, &t, rel, 5), Some(app.cfg.downloads.join(rel)));
         assert_eq!(library::source(&app.cfg, &t, rel, 6), None);
         assert_eq!(library::source(&app.cfg, &t, "../x", 5), None);
     }
@@ -723,7 +723,7 @@ mod tests {
     fn delete_keeps_history_and_original() {
         let (_dir, app) = app();
         let m = published(&app);
-        let original = app.cfg.complete.join(&m.rel_path);
+        let original = app.cfg.downloads.join(&m.rel_path);
         fs::write(&original, "video").unwrap();
         library::delete_copy(&app.cfg, &app.db, m.id).unwrap();
         assert!(original.exists() && fs::read_dir(&app.cfg.library).unwrap().next().is_none());

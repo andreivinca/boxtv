@@ -15,7 +15,7 @@ cleanup() {
 cleanup; rm -rf "$root"
 trap cleanup EXIT
 media=$root/media; d=$media/downloads
-mkdir -p "$d"/{complete/TV,incomplete} "$media"/{tv-work,config,db} "$root"/{src/Show.S01.1080p,bin}
+mkdir -p "$d" "$media"/{TV,work,config,db} "$root"/{src/Show.S01.1080p,bin}
 
 export BOXTV_MEDIA=$media BOXTV_DB=$root/state/boxtv.db BOXTV_LEGACY_UNITS='' BOXTV_LISTEN=127.0.0.1:18790 \
   BOXTV_RPC=http://127.0.0.1:19091/transmission/rpc BOXTV_DLNA=http://127.0.0.1:18200 BOXTV_IMDB=file://$root/imdb
@@ -66,10 +66,11 @@ tsv ratings 'tt1\t8.1\t100' 'tt11\t7.6\t50' 'tt2\t6.4\t100' 'tt21\t6.1\t50' 'tt3
 say "Pornesc serviciile izolate"
 docker run -d --name boxtv-e2e-transmission --user "$(id -u):$(id -g)" --entrypoint transmission-daemon -v "$media/config:/config" -v "$d:/downloads" \
   -v "$root/src:/src:ro" -p 127.0.0.1:19091:9091 lscr.io/linuxserver/transmission:latest \
-  -f -g /config -a '*' -T -w /downloads/complete --incomplete-dir /downloads/incomplete -O -Y >/dev/null
-sed 's/^network_interface=.*/network_interface=eth0/; s/^friendly_name=.*/friendly_name=testdev/' ~/media/readymedia/minidlna.conf >"$root/minidlna.conf"
+  -f -g /config -a '*' -T -w /downloads --no-incomplete-dir -O -Y >/dev/null
+printf '%s\n' port=8200 network_interface=eth0 friendly_name=testdev media_dir=V,/media db_dir=/db log_dir=/tmp inotify=yes \
+  notify_interval=30 root_container=B strict_dlna=no enable_tivo=no >"$root/minidlna.conf"
 docker run -d --name boxtv-e2e-dlna --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$root/minidlna.conf:/etc/minidlna.conf:ro" \
-  -v "$media/db:/db" -v "$d:/media:ro" -p 127.0.0.1:18200:8200 boxdev-readymedia:1 >/dev/null
+  -v "$media/db:/db" -v "$media/TV:/media:ro" -p 127.0.0.1:18200:8200 boxdev-readymedia:1 >/dev/null
 until_ok "Transmission pornit" eval '[[ -n $(session) ]]'
 rpc '{"method":"session-set","arguments":{"rename-partial-files":true}}' >/dev/null
 until_ok "ReadyMedia pornit" curl -fsS "$BOXTV_DLNA/rootDesc.xml"
@@ -81,21 +82,21 @@ start_worker
 until_ok "Interfața răspunde" curl -fsS "$ui/"
 
 say "Adaug sezonul, cu doar primul episod complet"
-mkdir "$d/incomplete/Show.S01.1080p"
-cp "$s/Show.S01E01.Pilot.1080p.mkv" "$d/incomplete/Show.S01.1080p/"
+mkdir "$d/Show.S01.1080p"
+cp "$s/Show.S01E01.Pilot.1080p.mkv" "$d/Show.S01.1080p/"
 # Bucata de la granița dintre episoade e comună, deci E02 trebuie să fie început.
-head -c 1M "$s/Show.S01E02.Second.1080p.mkv" >"$d/incomplete/Show.S01.1080p/Show.S01E02.Second.1080p.mkv.part"
+head -c 1M "$s/Show.S01E02.Second.1080p.mkv" >"$d/Show.S01.1080p/Show.S01E02.Second.1080p.mkv.part"
 reply=$(api -F original=keep -F lang=eng -F "file=@$media/config/Show.S01.1080p.torrent" "$ui/api/add"); echo "$reply"
 hash=$(jq -r '.url | split("/")[2]' <<<"$reply")
 check "duplicatul e recunoscut" jq -e .duplicate <<<"$(api -F lang=rum -F "file=@$media/config/Show.S01.1080p.torrent" "$ui/api/add")"
 check "duplicatul nu schimbă limba" test "$(sql 'SELECT sub_lang FROM torrents')" = eng
 rpc "{\"method\":\"torrent-verify\",\"arguments\":{\"ids\":[\"$hash\"]}}" >/dev/null
 until_ok "E01 gata pe TV în timp ce E02 lipsește" state E01 ready
-check "calea din meniul TV" test "$(sql "SELECT tv_path FROM media WHERE rel_path LIKE '%E01%'")" = "testdev → TV → Seriale → Show → Sezonul 01 → Show S01E01 - Pilot · IMDb 7,6"
+check "calea din meniul TV" test "$(sql "SELECT tv_path FROM media WHERE rel_path LIKE '%E01%'")" = "testdev → Seriale → Show → Sezonul 01 → Show S01E01 - Pilot · IMDb 7,6"
 check "E02 nu e gata" state E02 new
 check "E02 apare pe pagina serialului cât se descarcă" grep -q "Second" <<<"$(curl -fsS "$ui/serial/Show")"
 until_ok "E02 are prioritate mare" jq -e '[.arguments.torrents[0].fileStats[].priority] | .[1]==1 and .[2]==0' <<<"$(files)"
-out="$d/complete/TV/Seriale/Show/Sezonul 01/E01 - Pilot.mp4"
+out="$media/TV/Seriale/Show/Sezonul 01/E01 - Pilot.mp4"
 info=$(ffprobe -v error -show_streams -of json "$out")
 check "MP4: hvc1, AAC stereo, subtitrare engleză" jq -e '.streams | .[0].codec_tag_string=="hvc1" and .[0].color_transfer=="smpte2084" and .[1].codec_name=="aac" and .[1].channels==2 and ([.[2:][].tags.language]==["eng","rum"]) and .[2].disposition.default==1 and .[3].disposition.default==0' <<<"$info"
 check "durata" test "$(col E01 duration)" = 20
@@ -106,7 +107,7 @@ check "SRT lângă video" grep -q Hello "${out%.mp4}.srt"
 say "Restul sezonului se termină, iar workerul e oprit în timpul conversiei"
 touch "$root/slow"
 rpc "{\"method\":\"torrent-stop\",\"arguments\":{\"ids\":[\"$hash\"]}}" >/dev/null
-cp "$s"/Show.S01E0[23]* "$d/incomplete/Show.S01.1080p/"; rm -f "$d"/incomplete/Show.S01.1080p/*.part
+cp "$s"/Show.S01E0[23]* "$d/Show.S01.1080p/"; rm -f "$d"/Show.S01.1080p/*.part
 rpc "{\"method\":\"torrent-verify\",\"arguments\":{\"ids\":[\"$hash\"]}}" >/dev/null
 until_ok "verificare terminată" eval 'files | jq -e ".arguments.torrents[0] | [.files[]|.bytesCompleted==.length]|all"'
 rpc "{\"method\":\"torrent-start\",\"arguments\":{\"ids\":[\"$hash\"]}}" >/dev/null
@@ -114,9 +115,9 @@ until_ok "E02 se pregătește" state E02 preparing
 until_ok "progres raportat" eval '[[ $(col E02 "progress>0") == 1 ]]'
 stop_worker
 check "E02 revine în așteptare" state E02 waiting
-check "fără resturi temporare" test -z "$(ls "$media/tv-work" | grep boxtv-job || true)"
+check "fără resturi temporare" test -z "$(ls "$media/work" | grep boxtv-job || true)"
 rm "$root/slow"
-until_ok "sezonul s-a mutat în complete" test -f "$d/complete/Show.S01.1080p/Show.S01E02.Second.1080p.mkv"
+until_ok "sezonul e întreg în downloads" test -f "$d/Show.S01.1080p/Show.S01E02.Second.1080p.mkv"
 
 say "Fără spațiu nu se procesează"
 export BOXTV_MARGIN_GIB=1000000; start_worker
@@ -132,7 +133,7 @@ until_ok "fiecare episod o singură dată" eval '[[ $(dlna_titles | grep -c "E01
 say "Șterg copia și o refac"
 api -d '' "$ui/api/media/$(mid E01)/delete"; echo
 check "copia a dispărut" test ! -e "$out"
-check "originalul există" test -f "$d/complete/Show.S01.1080p/Show.S01E01.Pilot.1080p.mkv"
+check "originalul există" test -f "$d/Show.S01.1080p/Show.S01E01.Pilot.1080p.mkv"
 check "fără seeding" jq -e '.arguments.torrents[0].status==0' <<<"$(files)"
 stop_worker; start_worker; sleep 6
 check "copia nu reapare singură" state E01 deleted
@@ -143,14 +144,14 @@ until_ok "copia refăcută, în română" eval 'state E01 ready && [[ $(col E01 
 say "Corectez titlul"
 api --data-urlencode "title=Alt Serial" "$ui/api/torrent/$hash/title"; echo
 until_ok "episoadele mutate și reindexate" eval '[[ $(col E01 state,tv_path)$(col E02 state,tv_path) == ready*Alt\ Serial*ready*Alt\ Serial* ]]'
-check "dosarul vechi a dispărut" test ! -e "$d/complete/TV/Seriale/Show"
+check "dosarul vechi a dispărut" test ! -e "$media/TV/Seriale/Show"
 
 say "Film MP4 deja compatibil"
-cp "$root/src/Some.Movie.2020.1080p.mp4" "$d/complete/"
+cp "$root/src/Some.Movie.2020.1080p.mp4" "$d/"
 api -F original=keep -F lang=none -F "file=@$media/config/Some.Movie.2020.1080p.mp4.torrent" "$ui/api/add" >/dev/null
 rpc "$(files | jq -c '{method:"torrent-verify"}')" >/dev/null
 until_ok "filmul e gata pe TV" state Some.Movie ready
-check "publicat prin legătură, fără copie" test "$d/complete/Some.Movie.2020.1080p.mp4" -ef "$d/complete/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
+check "publicat prin legătură, fără copie" test "$d/Some.Movie.2020.1080p.mp4" -ef "$media/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
 
 for p in / /adauga /setari /setari/televizoare /setari/televizoare/nou /setari/securitate "/torrent/$hash"; do check "pagina $p" curl -fsS "$ui$p"; done
 check "torrentul descărcat nu mai apare pe Acasă" test "$(curl -fsS "$ui/" | grep -c "class=\"download\"")" = 0
@@ -171,14 +172,14 @@ until_ok "calea afișată e cea de pe televizor" eval '[[ $(col E01 state,tv_pat
 check "serial inexistent → Acasă" test "$(curl -s -o /dev/null -w "%{http_code}" "$ui/serial/Nimic")" = 303
 check "fără antet, cererea e respinsă" test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ui/api/media/1/delete")" = 403
 say "Ștergerea originalelor"
-check "originalele păstrate la cerere rămân" test -f "$d/complete/Show.S01.1080p/Show.S01E01.Pilot.1080p.mkv"
-check "filmul păstrat la cerere rămâne" test -f "$d/complete/Some.Movie.2020.1080p.mp4"
+check "originalele păstrate la cerere rămân" test -f "$d/Show.S01.1080p/Show.S01E01.Pilot.1080p.mkv"
+check "filmul păstrat la cerere rămâne" test -f "$d/Some.Movie.2020.1080p.mp4"
 movie=$(sql "SELECT hash FROM media WHERE kind='film'")
 api -d value=delete "$ui/api/torrent/$movie/original" >/dev/null
-until_ok "originalul filmului e șters automat" test ! -e "$d/complete/Some.Movie.2020.1080p.mp4"
-check "copia TV a filmului rămâne" ffprobe -v error "$d/complete/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
+until_ok "originalul filmului e șters automat" test ! -e "$d/Some.Movie.2020.1080p.mp4"
+check "copia TV a filmului rămâne" ffprobe -v error "$media/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
 api -d value=delete "$ui/api/torrent/$hash/original" >/dev/null
-until_ok "originalele E01 și E02 șterse automat" eval '[[ $(col E01 original_gone)$(col E02 original_gone) == 11 && $(ls "$d/complete/Show.S01.1080p") == Show.S01E03.Bad.1080p.mkv ]]'
+until_ok "originalele E01 și E02 șterse automat" eval '[[ $(col E01 original_gone)$(col E02 original_gone) == 11 && $(ls "$d/Show.S01.1080p") == Show.S01E03.Bad.1080p.mkv ]]'
 check "E03, neconvertit, își păstrează originalul" test "$(col E03 original_gone)" = 0
 say "Alt televizor, cu conversia imaginii"
 tv() { curl -s -o /dev/null -w '%{http_code}' -H 'X-BoxTV: 1' --data-urlencode "name=$1" --data-urlencode "video_command=$2" -d 'video.h264=1&height=1080&audio.ac3=1&channels=6' --data-urlencode "audio_command=$3" "$ui/api/tv/nou"; }
@@ -187,7 +188,7 @@ check "comanda cu o cale e refuzată" test "$(tv Rau '-c:v libx264 /tmp/x.mp4' "
 check "comanda greșită e refuzată la salvare" test "$(tv Rau '-c:v libx264 -preset inexistent' "$ac3")" = 400
 check "comanda care produce alt format e refuzată" test "$(tv Rau '-c:v libx265 -preset ultrafast' "$ac3")" = 400
 check "televizorul se salvează" test "$(tv Proba '-c:v libx264 -preset veryfast -pix_fmt yuv420p' "$ac3")" = 200
-check "nu rămân fișiere de probă" test ! -e "$media/tv-work/boxtv-job-proba"
+check "nu rămân fișiere de probă" test ! -e "$media/work/boxtv-job-proba"
 id=$(sql "SELECT id FROM tvs WHERE name='Proba'")
 check "pagina televizorului" curl -fsS "$ui/setari/televizoare/$id"
 api -d '' "$ui/api/tv/$id/use"; echo
@@ -195,17 +196,17 @@ check "cel ales nu poate fi șters" test "$(curl -s -o /dev/null -w '%{http_code
 api -d value=keep "$ui/api/torrent/$hash/original" >/dev/null
 api -d '' "$ui/api/media/$(mid E03)/redo"; echo
 until_ok "E03 (VP9) e convertit" state E03 ready
-check "H.264 și AC-3" test "$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$d/complete/TV/Seriale/Alt Serial/Sezonul 01/E03 - Bad.mp4" | tr '\n' ' ')" = "h264 ac3 "
+check "H.264 și AC-3" test "$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$media/TV/Seriale/Alt Serial/Sezonul 01/E03 - Bad.mp4" | tr '\n' ' ')" = "h264 ac3 "
 api -d value=0 "$ui/api/settings/original" >/dev/null
 check "opțiunea generală ajunge în formular" page /adauga 'value="keep" selected'
 
 api -d '' "$ui/api/torrent/$hash/remove"; echo
-until_ok "torrentul scos la cerere" test ! -e "$d/complete/Show.S01.1080p"
-check "copiile sezonului rămân" test "$(find "$d/complete/TV/Seriale" -name '*.mp4' | wc -l)" = 3
+until_ok "torrentul scos la cerere" test ! -e "$d/Show.S01.1080p"
+check "copiile sezonului rămân" test "$(find "$media/TV/Seriale" -name '*.mp4' | wc -l)" = 3
 sleep 5; check "filmul rămâne gata pe TV" state Some.Movie ready
 api -d '' "$ui/api/media/$(mid Some.Movie)/delete"; echo
 until_ok "titlul șters iese complet din evidență" eval '[[ -z $(mid Some.Movie) ]]'
-check "fișierul și dosarul au dispărut" test ! -e "$d/complete/TV/Filme"
+check "fișierul și dosarul au dispărut" test ! -e "$media/TV/Filme"
 say "Parole, în spatele unui proxy"
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 check "fără parolă, prin proxy nu se intră" test "$(code -H 'X-Forwarded-For: 192.168.1.9' "$ui/")" = 401

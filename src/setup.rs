@@ -259,7 +259,7 @@ fn prepare(text: &str) -> Result<PathBuf> {
     fs::create_dir_all(&path).with_context(|| format!("Nu pot crea {}", path.display()))?;
     let path = path.canonicalize()?;
     let cfg = Config::standalone(&path, &path)?;
-    for dir in [&cfg.library, &cfg.complete, &cfg.incomplete, &cfg.work] {
+    for dir in [&cfg.library, &cfg.downloads, &cfg.work] {
         fs::create_dir_all(dir).with_context(|| format!("Nu pot scrie în {}", path.display()))?;
     }
     let (a, b) = (cfg.work.join("proba"), cfg.library.join(".proba"));
