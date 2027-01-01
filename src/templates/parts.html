@@ -27,10 +27,8 @@
   {% if r.note %}<p class="{{ 'error' if r.status == 'attention' }}">{{ r.note }}</p>{% endif %}
   {% if r.warning and r.status != "ready" %}<p class="warning">{{ r.warning }}</p>{% endif %}
   {% set again = r.status in ("attention", "deleted") and r.original %}
-  {% set reindex = r.status == "indexing" and r.note %}
-  {% if again or reindex %}<div class="actions">
-    {% if again %}<button data-post="/api/media/{{ r.id }}/redo">{{ "Reîncearcă" if r.status == "attention" else "Pregătește din nou" }}</button>{% endif %}
-    {% if reindex %}<button data-post="/api/media/{{ r.id }}/reindex">Reîncearcă indexarea</button>{% endif %}
+  {% if again %}<div class="actions">
+    <button data-post="/api/media/{{ r.id }}/redo">{{ "Reîncearcă" if r.status == "attention" else "Pregătește din nou" }}</button>
   </div>{% endif %}
 {% endmacro %}
 

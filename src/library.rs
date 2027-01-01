@@ -37,36 +37,9 @@ pub fn srt(video: &Path) -> PathBuf {
     video.with_extension("srt")
 }
 
-/// ReadyMedia ia titlul de aici, deci nu redenumim și nu rescriem filmul.
-pub fn nfo(video: &Path) -> PathBuf {
+/// Titlul scris de versiunile vechi lângă film; acum îl trimite direct serverul DLNA.
+fn nfo(video: &Path) -> PathBuf {
     video.with_extension("nfo")
-}
-
-/// Scrie titlul pentru televizor, dacă s-a schimbat.
-pub fn write_title(cfg: &Config, m: &Media, target: &str) -> Result<()> {
-    let (path, text) = (nfo(&resolve(cfg, target)?), title_file(m));
-    if fs::read_to_string(&path).is_ok_and(|old| old == text) {
-        return Ok(());
-    }
-    fs::create_dir_all(path.parent().context("Cale invalidă")?)?;
-    fs::write(path, text).context("Nu pot scrie titlul pentru televizor")
-}
-
-pub fn has_title(cfg: &Config, m: &Media, target: &str) -> Result<bool> {
-    Ok(fs::read_to_string(nfo(&resolve(cfg, target)?)).is_ok_and(|old| old == title_file(m)))
-}
-
-/// Titlul scris acum lângă film; cel dorit poate fi deja altul, de exemplu dacă tocmai a sosit nota.
-pub fn shown_title(cfg: &Config, target: &str) -> String {
-    let text = resolve(cfg, target).ok().and_then(|p| fs::read_to_string(nfo(&p)).ok()).unwrap_or_default();
-    let doc = roxmltree::Document::parse(&text);
-    doc.ok().and_then(|d| d.descendants().find(|n| n.has_tag_name("title")).and_then(|n| n.text()).map(Into::into)).unwrap_or_default()
-}
-
-fn title_file(m: &Media) -> String {
-    let title: String = names::tv_title(m).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let title = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<movie><title>{title}</title></movie>\n")
 }
 
 /// Dosarele în care pot fi fișierele torrentului. În `incomplete` sunt descărcările începute cu BoxTV 0.0.2 sau mai vechi.
@@ -147,45 +120,12 @@ pub fn relocate(cfg: &Config, db: &Db, id: i64) -> Result<()> {
     ensure!(path.is_file(), "Copia TV nu mai există pe disc");
     let subtitle = srt(&path);
     ensure!(!resolve(cfg, &new)?.exists(), "Există deja un fișier la {new}. Corectează titlul sau mută fișierul existent.");
-    write_title(cfg, &m, &new)?;
     place(cfg, &path, subtitle.is_file().then_some(subtitle.as_path()), &new)?;
     db.run(
         "UPDATE media SET target=?2, state='indexing', tv_path='', note='', updated_at=?3 WHERE id=?1",
         params![id, new, now()],
     )?;
     remove(cfg, &old)
-}
-
-/// Scoate și repune copia, ca ReadyMedia să primească din nou evenimentul.
-pub fn reannounce(cfg: &Config, db: &Db, id: i64) -> Result<()> {
-    let _lock = lock(cfg)?;
-    let m = db.get(id)?.filter(has_copy).context("Titlul nu are o copie pentru TV")?;
-    let path = resolve(cfg, m.target.as_deref().unwrap_or_default())?;
-    ensure!(path.is_file(), "Copia TV nu mai există pe disc");
-    for (p, ext) in [(srt(&path), "srt"), (path, "mp4")] {
-        if p.is_file() {
-            let away = cfg.work.join(format!("boxtv-reindex-{id}.{ext}"));
-            fs::rename(&p, &away)?;
-            fs::rename(&away, &p)?;
-        }
-    }
-    db.run("UPDATE media SET state='indexing', note='', updated_at=?2 WHERE id=?1", params![id, now()])?;
-    Ok(())
-}
-
-/// Repune fișierele rămase în dosarul de lucru dacă `reannounce` a fost întrerupt.
-pub fn finish_reannounce(cfg: &Config, db: &Db) -> Result<()> {
-    let _lock = lock(cfg)?;
-    for entry in fs::read_dir(&cfg.work)?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some((id, ext)) = name.strip_prefix("boxtv-reindex-").and_then(|n| n.split_once('.')) else { continue };
-        let Some(target) = db.get(id.parse()?)?.and_then(|m| m.target) else { continue };
-        let path = resolve(cfg, &target)?.with_extension(ext);
-        if !path.exists() {
-            fs::rename(entry.path(), path)?;
-        }
-    }
-    Ok(())
 }
 
 /// Octeți care mai trebuie alocați pentru descărcări; fișierele `.part` pot fi rarefiate.

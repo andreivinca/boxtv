@@ -182,7 +182,7 @@ fn item(app: &App, mut m: Media, t: Option<&Torrent>) -> Item {
     let (status, display) = match (m.state.as_str(), live) {
         ("waiting", _) => ("waiting", "În așteptare"),
         ("preparing", _) => ("preparing", "Se pregătește"),
-        ("indexing", _) => ("indexing", "Se indexează"),
+        ("indexing", _) => ("indexing", "Se publică"),
         ("ready", _) => ("ready", "Gata pe TV"),
         ("attention", _) => ("attention", "Necesită atenție"),
         ("deleted", _) => ("deleted", "Șters"),
@@ -256,8 +256,8 @@ fn notes(app: &App, error: &str, free: i64) -> Result<Vec<(&'static str, String)
     if app.db.status("transmission")?.is_none_or(|(_, at)| now() - at > 120) {
         notes.push(("bad", "Serviciul de procesare BoxTV nu rulează (boxtv-worker).".into()));
     }
-    if app.db.status("dlna")?.is_some_and(|(v, _)| !v.is_empty()) {
-        notes.push(("bad", "ReadyMedia nu răspunde. Televizorul nu poate vedea biblioteca.".into()));
+    if let Some((e, _)) = app.db.status("dlna")?.filter(|(v, _)| !v.is_empty()) {
+        notes.push(("bad", format!("Televizorul nu poate vedea biblioteca: {e}")));
     }
     if app.db.status("legacy")?.is_some_and(|(v, _)| !v.is_empty()) {
         notes.push(("warn", "Automatizarea veche (philips-tv) este activă, așa că BoxTV nu pregătește fișiere.".into()));
@@ -566,10 +566,6 @@ fn media_action(app: &App, id: i64, action: &str, f: &Fields) -> Reply<Value> {
         "delete" => {
             library::delete_copy(cfg, db, id)?;
             "Șters".into()
-        }
-        "reindex" => {
-            library::reannounce(cfg, db, id)?;
-            String::new()
         }
         "tidy" => {
             library::relocate(cfg, db, id)?;

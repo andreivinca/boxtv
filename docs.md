@@ -14,12 +14,12 @@ BoxTV va fi interfața web prin care adăugăm un film sau un sezon de pe laptop
 
 | Componentă | Rol actual |
 | --- | --- |
-| `~/boxtv/compose.yaml` | Rulează Transmission și ReadyMedia în Docker Compose. |
+| `~/boxtv/compose.yaml` | Rulează Transmission în Docker Compose. |
 | Transmission | API local la `http://127.0.0.1:9091/transmission/rpc`. Accesibil doar de pe `boxdev`; interfața web din rețea a fost scoasă, iar BoxTV o înlocuiește. |
 | `~/boxtv/downloads` | Descărcările. Fișierele neterminate au extensia `.part`; un episod terminat se pregătește fără să aștepte restul sezonului, iar copia gata ajunge în `~/boxtv/TV`. |
 | `~/boxtv/work` | Conversiile în lucru. |
-| `~/boxtv/config` | Setările Transmission și ReadyMedia. |
-| ReadyMedia / MiniDLNA | Publică fișierele în rețeaua locală sub numele `BoxTV`. Pe televizor apare doar biblioteca pregătită, `~/boxtv/TV`, direct cu Filme și Seriale. |
+| `~/boxtv/config` | Setările Transmission. |
+| Serverul DLNA din `boxtv worker` (`src/dlna.rs`, `src/ssdp.rs`) | Publică fișierele în rețeaua locală sub numele `BoxTV`, pe portul TCP 8792 (`BOXTV_DLNA_LISTEN`; numele se schimbă cu `BOXTV_NAME`) și UDP 1900. Răspunsurile le urmează pe cele ale ReadyMedia, pe care l-a înlocuit. Confirmat pe Philips la 1 ianuarie 2027. Pe televizor apare doar biblioteca pregătită, `~/boxtv/TV`, direct cu Filme și Seriale. |
 
 Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză. Primul episod complet a fost publicat și verificat prin DLNA. Compatibilitatea altor formate trebuie testată separat.
 
@@ -39,7 +39,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 | Se descarcă | Transmission încă primește date pentru fișier sau verifică integritatea. |
 | În așteptare | Fișierul e complet și disponibil local. Așteaptă procesarea sau eliberarea spațiului. |
 | Se pregătește | FFmpeg rulează. Progresul se calculează din timpul procesat și durata sursei. |
-| Se indexează | Copia a trecut verificarea cu FFprobe și a fost publicată. Așteptăm ReadyMedia. |
+| Se publică | Copia a trecut verificarea cu FFprobe și e în bibliotecă. Verificăm că poate fi trimisă pe bucăți. |
 | Gata pe TV | Titlul apare în catalogul DLNA și serverul răspunde la o cerere parțială pentru fișier. |
 | Necesită atenție | Afișăm cauza și acțiunea disponibilă. Lipsa subtitrării preferate este un avertisment separat. |
 
@@ -62,7 +62,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 - **Integrare Transmission** prin RPC local. Transmission rămâne sursa pentru progres, selecție și priorități. Browserul comunică doar cu BoxTV.
 - **Procesare** prin `boxtv worker`, același binar Rust, care raportează progresul și reia lucrările după restart. Înlocuiește `prepare.py`. Un singur serviciu preia lucrări din coadă.
 - **SQLite** pentru preferințe, asocierea sursă–copie, istoric, erori și starea procesării. Importăm istoricul existent înainte de schimbarea automatizării.
-- **Publicare DLNA** prin ReadyMedia. După validarea noii structuri, expunem pe TV doar biblioteca organizată pentru a evita duplicatele și originalele incompatibile.
+- **Publicare DLNA** prin serverul propriu. După validarea noii structuri, expunem pe TV doar biblioteca organizată pentru a evita duplicatele și originalele incompatibile.
 - **Instalare** prin systemd pe `boxdev`, cu aplicația ascultând local în spatele unui proxy, și cu parolă proprie. Acces inițial din LAN. Păstrăm parolele în afara proiectului, validăm căile și nu înregistrăm în jurnale linkuri magnet complete sau chei private de tracker.
 
 ## Ordinea implementării
@@ -88,7 +88,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 ### Ulterior
 
 - [ ] Integrare Omarchy pentru linkuri magnet, notificări desktop și comanda `torrent`.
-- [ ] Acces opțional prin Tailscale. Profilurile de redare sunt în Setări → Televizoare.
+- Profilurile de redare sunt în Setări → Televizoare.
 
 ## Test de acceptanță
 
@@ -99,8 +99,9 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 | Comandă | Efect |
 | --- | --- |
 | `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
-| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
-| `tests/setup.sh debian`, `tests/setup.sh arch` | Instalarea de la zero într-un container curat, cu comanda afișată în pagină. |
+| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission pornit de BoxTV, serverul DLNA inclus, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
+| `deploy/package.sh` | Face arhiva completă, `target/pachet/boxtv-linux-*.tar.gz`. Programele incluse se compilează static din `programs/sources.txt`; cele neschimbate nu se refac. |
+| `tests/setup.sh` | Instalarea arhivei de la zero, în containere curate cu Debian, Arch, Fedora și Alpine, în paralel. |
 | `git tag v0.0.4 && git push origin v0.0.4` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
 | `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |
 | `cargo test`, `tests/e2e.sh` | Testele unitare și testul de acceptanță, pe containere izolate. |

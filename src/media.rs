@@ -4,11 +4,12 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::managed;
 use crate::tv::{self, Profile};
 
 #[derive(Serialize)]
@@ -169,6 +170,7 @@ pub struct Stream {
     pub height: usize,
     pub color_transfer: String,
     pub channels: i64,
+    pub sample_rate: String,
     pub disposition: HashMap<String, i64>,
     pub tags: HashMap<String, String>,
     pub side_data_list: Vec<serde_json::Value>,
@@ -228,7 +230,22 @@ pub enum Color {
     DolbyVision,
 }
 
+/// Ce îi spunem televizorului despre un film.
+#[derive(Debug, Clone, Default)]
+pub struct Details {
+    pub seconds: f64,
+    pub width: usize,
+    pub height: usize,
+    pub rate: i64,
+    pub channels: i64,
+}
+
 impl Info {
+    pub fn details(&self) -> Details {
+        let (width, height, _) = self.picture().unwrap_or((0, 0, Color::Sdr));
+        let audio = self.of("audio").next().cloned().unwrap_or_default();
+        Details { seconds: self.duration().unwrap_or(0.0), width, height, rate: audio.sample_rate.parse().unwrap_or(0), channels: audio.channels }
+    }
     /// (lățime, înălțime, culoare) pentru pista video.
     pub fn picture(&self) -> Option<(usize, usize, Color)> {
         let v = self.of("video").find(|s| !s.flag("attached_pic") && s.width > 0 && s.height > 0)?;
@@ -257,7 +274,7 @@ fn first_line(text: &str) -> String {
 }
 
 pub fn probe(path: &Path) -> Result<Info> {
-    let done = Command::new("ffprobe")
+    let done = managed::command("ffprobe")?
         .args(["-v", "error", "-protocol_whitelist", "file", "-show_streams", "-show_format", "-of", "json"])
         .arg(path)
         .output()
@@ -472,7 +489,7 @@ pub fn convert(
     args: &[OsString], seconds: f64, dir: &Path, mut progress: impl FnMut(f64), stopping: impl Fn() -> bool,
 ) -> Result<()> {
     let log = &dir.join("log");
-    let mut child = Command::new("ffmpeg")
+    let mut child = managed::ffmpeg_for(args)?
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())

@@ -1,4 +1,4 @@
-//! Serviciul unic care urmărește Transmission, pregătește fișierele și verifică DLNA.
+//! Serviciul unic care urmărește Transmission, pregătește fișierele și ține pornit serverul pentru televizor.
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::config::{Config, GIB};
 use crate::db::{Db, Media, Settings, now};
 use crate::transmission::{self, Torrent};
-use crate::{App, dlna, imdb, library, media, names, stills};
+use crate::{App, imdb, library, media, names, stills};
 
 #[derive(Deserialize)]
 struct Published {
@@ -330,9 +330,7 @@ fn prepare(app: &App, m: &Media, t: &Torrent, lang: &str, torrents: &[Torrent]) 
         params![m.id, target, out.metadata()?.len() as i64, direct, choice.sub_used, choice.subs.len() as i64,
                 media::describe(choice.subs.iter().copied())],
     )?;
-    let placed = library::write_title(cfg, &fresh, &target).and_then(|()| library::place(cfg, &out, subtitle, &target));
-    if let Err(e) = placed {
-        let _ = fs::remove_file(library::nfo(&taken));
+    if let Err(e) = library::place(cfg, &out, subtitle, &target) {
         db.run("UPDATE media SET target=NULL, target_size=0 WHERE id=?1", [m.id])?;
         return Err(e);
     }
@@ -424,13 +422,13 @@ fn convert_loop(app: &App) {
     }
 }
 
-fn check_dlna(app: &App) -> Result<()> {
+/// Confirmă că televizorul poate primi fiecare copie; abia atunci originalele pot fi șterse.
+fn check_library(app: &App) -> Result<()> {
     let db = &app.db;
-    let rows = db.list("WHERE state IN ('indexing','ready') AND target IS NOT NULL", [])?;
-    let name = app.dlna.server_name()?;
-    let items = if rows.is_empty() { vec![] } else { app.dlna.catalogue()? };
-    let shelf = app.cfg.library.file_name().unwrap_or_default().to_string_lossy();
-    for m in rows {
+    let error = app.dlna.error();
+    ensure!(error.is_empty(), "{error}");
+    app.dlna.refresh()?;
+    for m in db.list("WHERE state IN ('indexing','ready') AND target IS NOT NULL", [])? {
         let target = m.target.clone().unwrap_or_default();
         {
             let _lock = library::lock(&app.cfg)?;
@@ -439,57 +437,33 @@ fn check_dlna(app: &App) -> Result<()> {
             if !same {
                 continue;
             }
-            if !library::resolve(&app.cfg, &target)?.is_file() {
+            let Ok(file) = library::resolve(&app.cfg, &target)?.metadata() else {
                 db.clear_copy(m.id, "deleted", "Copia a fost ștearsă din afara BoxTV")?;
+                continue;
+            };
+            if file.len() as i64 != m.target_size {
+                db.transition(m.id, &m.state, "indexing", "Fișierul de pe disc s-a schimbat de la pregătire")?;
                 continue;
             }
         }
         let ready = m.state == "ready";
-        match dlna::find(&items, &shelf, &target, &library::shown_title(&app.cfg, &target), m.target_size) {
-            Some(hit) if ready || app.dlna.serves(&hit.url) => {
-                let path = [std::slice::from_ref(&name), &hit.folders, std::slice::from_ref(&hit.title)].concat().join(" → ");
-                if !ready || m.tv_path != path {
-                    let changed = db.run(
-                        "UPDATE media SET state='ready', note='', tv_path=?2,
-                         updated_at=CASE WHEN state='ready' THEN updated_at ELSE ?4 END
-                         WHERE id=?1 AND target=?3 AND state IN ('indexing','ready')",
-                        params![m.id, path, target, now()],
-                    )?;
-                    if changed == 1 && !ready {
-                        println!("Gata pe TV: {}", names::label(&m));
-                    }
-                }
-            }
-            _ if ready => {
-                db.transition(m.id, "ready", "indexing", "A dispărut din catalogul ReadyMedia")?;
-            }
-            // ReadyMedia ratează uneori evenimentul de creare; îl repetăm o singură dată singuri.
-            _ if now() - m.updated_at > 45 && m.note.is_empty() => {
-                println!("Reanunț către ReadyMedia: {}", names::label(&m));
-                library::reannounce(&app.cfg, db, m.id)?;
-                let note = "ReadyMedia nu a preluat fișierul din prima, așa că l-am anunțat din nou.";
-                db.transition(m.id, "indexing", "indexing", note)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// Actualizează titlurile de pe televizor, de exemplu când sosește nota IMDb.
-fn refresh_titles(app: &App) -> Result<()> {
-    for m in app.db.list("WHERE state='ready' AND target IS NOT NULL", [])? {
-        if library::has_title(&app.cfg, &m, m.target.as_deref().unwrap_or_default())? {
+        if !ready && let Err(e) = app.dlna.serves(m.id) {
+            db.transition(m.id, "indexing", "indexing", &format!("Nu poate fi trimis către televizor: {e:#}"))?;
             continue;
         }
-        if dlna::streaming(&app.cfg.dlna_url) {
-            return Ok(());
-        }
-        let _lock = library::lock(&app.cfg)?;
-        // Între timp titlul putea fi mutat sau șters din interfață.
-        if let Some(now) = app.db.get(m.id)?.filter(|n| n.target == m.target && n.state == "ready") {
-            library::write_title(&app.cfg, &now, now.target.as_deref().unwrap_or_default())?;
-            println!("Titlu pe TV: {}", names::tv_title(&now));
+        let folders = target.rsplit_once('/').map_or("", |(f, _)| f).split('/').filter(|f| !f.is_empty());
+        let title = names::tv_title(&m);
+        let path = [app.dlna.name.as_str()].into_iter().chain(folders).chain([title.as_str()]).collect::<Vec<_>>().join(" → ");
+        if !ready || m.tv_path != path {
+            let changed = db.run(
+                "UPDATE media SET state='ready', note='', tv_path=?2,
+                 updated_at=CASE WHEN state='ready' THEN updated_at ELSE ?4 END
+                 WHERE id=?1 AND target=?3 AND state IN ('indexing','ready')",
+                params![m.id, path, target, now()],
+            )?;
+            if changed == 1 && !ready {
+                println!("Gata pe TV: {}", names::label(&m));
+            }
         }
     }
     Ok(())
@@ -588,7 +562,6 @@ pub fn run(app: &App) -> Result<()> {
             fs::remove_dir_all(entry.path())?;
         }
     }
-    library::finish_reannounce(&app.cfg, &app.db)?;
     app.db.run(
         "UPDATE media SET state='waiting', progress=0, note='Reluat după repornire' WHERE state='preparing'",
         [],
@@ -606,19 +579,17 @@ pub fn run(app: &App) -> Result<()> {
         scope.spawn(|| convert_loop(app));
         scope.spawn(|| stills_loop(app));
         scope.spawn(|| ratings_loop(app));
+        scope.spawn(|| app.dlna.run());
         let mut checked: Option<Instant> = None;
         while !stopping() {
             report("transmission", sync(app), "");
-            // Cât un titlu se indexează verificăm la fiecare pas; altfel e suficient un control rar.
+            // Cât un titlu se publică verificăm la fiecare pas; altfel e suficient un control rar.
             let busy = app.db.count("indexing").unwrap_or(0) > 0;
             if busy || checked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
-                report("dlna", check_dlna(app), "ReadyMedia nu răspunde corect: ");
+                report("dlna", check_library(app), "");
                 checked = Some(Instant::now());
-                if let Err(e) = refresh_titles(app) {
-                    eprintln!("Titlurile de pe TV: {e:#}");
-                }
             }
-            // Dacă ReadyMedia nu răspunde, stările „gata” pot fi vechi, deci nu ștergem nimic.
+            // Dacă serverul pentru televizor nu merge, stările „gata” pot fi vechi, deci nu ștergem nimic.
             if app.db.status("dlna").is_ok_and(|s| s.is_some_and(|(v, _)| v.is_empty()))
                 && let Err(e) = clean_originals(app)
             {
@@ -751,29 +722,12 @@ mod tests {
     }
 
     #[test]
-    fn title_sits_next_to_the_film() {
-        let (_dir, app) = app();
-        let mut m = published(&app);
-        (m.title, m.imdb) = ("Show <&> Co".into(), Some(8.1));
-        let target = m.target.clone().unwrap();
-        assert!(!library::has_title(&app.cfg, &m, &target).unwrap());
-        library::write_title(&app.cfg, &m, &target).unwrap();
-        assert!(library::has_title(&app.cfg, &m, &target).unwrap());
-        assert_eq!(library::shown_title(&app.cfg, &target), "Show <&> Co S01E01 - Pilot · IMDb 8,1");
-        library::delete_copy(&app.cfg, &app.db, m.id).unwrap();
-        assert!(fs::read_dir(&app.cfg.library).unwrap().next().is_none());
-    }
-
-    #[test]
-    fn reannounce_survives_a_crash() {
+    fn titles_written_by_old_versions_are_cleaned() {
         let (_dir, app) = app();
         let m = published(&app);
-        let path = app.cfg.library.join(m.target.as_ref().unwrap());
-        library::reannounce(&app.cfg, &app.db, m.id).unwrap();
-        assert!(path.exists() && path.with_extension("srt").exists());
-        fs::rename(&path, app.cfg.work.join(format!("boxtv-reindex-{}.mp4", m.id))).unwrap();
-        library::finish_reannounce(&app.cfg, &app.db).unwrap();
-        assert!(path.exists());
+        fs::write(app.cfg.library.join(m.target.as_ref().unwrap()).with_extension("nfo"), "x").unwrap();
+        library::delete_copy(&app.cfg, &app.db, m.id).unwrap();
+        assert!(fs::read_dir(&app.cfg.library).unwrap().next().is_none());
     }
 
     #[test]

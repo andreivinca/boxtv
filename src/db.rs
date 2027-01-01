@@ -344,6 +344,17 @@ impl Db {
         Ok(())
     }
 
+    pub fn random_id(&self) -> Result<String> {
+        let hex: String = self.connect()?.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+        Ok(format!("{}-{}-4{}-a{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..]))
+    }
+
+    /// Același la fiecare pornire, ca televizorul să recunoască serverul.
+    pub fn dlna_id(&self) -> Result<String> {
+        self.run("INSERT OR IGNORE INTO options VALUES('dlna_id',?1)", [self.random_id()?])?;
+        Ok(self.connect()?.query_row("SELECT value FROM options WHERE key='dlna_id'", [], |r| r.get(0))?)
+    }
+
     fn connect(&self) -> Result<Connection> {
         let con = Connection::open(&self.0)?;
         con.busy_timeout(Duration::from_secs(15))?;

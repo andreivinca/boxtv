@@ -1,5 +1,4 @@
 {% extends "base.html" %}{% block title %}Pregătire · BoxTV{% endblock %}
-{% macro command(text) %}<div class="command"><code>{{ text }}</code><button type="button" data-copy>Copiază</button></div>{% endmacro %}
 {% block main %}
 <div class="narrow">
 <h1>{{ "Totul e pregătit" if done else "Pregătire" }}</h1>
@@ -18,16 +17,9 @@
 <div data-live="commands">
 {% if install %}
 <div class="panel">
-  <h2>Instalează ce lipsește</h2>
-  {% if system %}<p class="soft">Rulează în terminal, pe calculatorul cu BoxTV ({{ system.name }}):</p>
-  {{ command(system.command) }}
-  {% if system.note %}<p class="hint">{{ system.note }}</p>{% endif %}
-  {% if system.after %}{{ command(system.after) }}{% endif %}
-  {% else %}<p class="soft">Alege comanda pentru sistemul tău și rulează-o în terminal, pe calculatorul cu BoxTV.</p>{% endif %}
-  <details class="others" {{ "open" if not system }}><summary>Alte sisteme</summary>
-  {% for s in systems %}{% if not system or s.name != system.name %}<h3>{{ s.name }}</h3>{{ command(s.command) }}{% endif %}{% endfor %}
-  </details>
-  <p class="hint">Pagina se actualizează singură după instalare.</p>
+  <h2>Lipsesc programe</h2>
+  <p class="soft">Ele vin în arhiva BoxTV, în folderul „programe”, care trebuie să stea lângă <code>boxtv</code>. Descarcă din nou arhiva și dezarhiveaz-o întreagă.</p>
+  <p class="hint">Dacă ai compilat BoxTV din surse, instalează din sistem FFmpeg și Transmission. Pagina se actualizează singură.</p>
 </div>
 {% endif %}
 </div>

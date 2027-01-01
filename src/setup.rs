@@ -1,4 +1,4 @@
-//! `boxtv` pornit fără argumente: arată ce lipsește, pornește singur Transmission și ReadyMedia, apoi interfața.
+//! `boxtv` pornit fără argumente: arată ce lipsește, pornește singur Transmission, apoi interfața.
 use std::fs::{self, File};
 use std::io::Write;
 use std::net::{SocketAddr, UdpSocket};
@@ -26,7 +26,7 @@ use crate::config::Config;
 use crate::db::Db;
 use crate::managed::{Service, find};
 use crate::web::{self, Failure, Fields, Reply, bad, blocking, field};
-use crate::{App, dlna::Dlna, transmission::Transmission, worker};
+use crate::{App, transmission::Transmission, worker};
 
 // --- Ce lipsește ------------------------------------------------------------------
 
@@ -40,71 +40,6 @@ struct Check {
 
 fn check(name: &'static str, state: &'static str, text: impl Into<String>) -> Check {
     Check { name, state, text: text.into() }
-}
-
-#[derive(Serialize)]
-struct System {
-    name: &'static str,
-    #[serde(skip)]
-    ids: &'static [&'static str],
-    command: &'static str,
-    note: &'static str,
-    after: &'static str,
-}
-
-const DEBIAN_NOTE: &str = "Pachetele pornesc singure și două servicii de sistem, pe care BoxTV nu le folosește. \
-    Dacă nu le aveai dinainte, oprește-le, ca pe televizor să nu apară și un server gol:";
-const DEBIAN_AFTER: &str = "sudo systemctl disable --now minidlna transmission-daemon";
-
-/// Fiecare comandă instalează tot; ce există deja este sărit de managerul de pachete.
-const SYSTEMS: &[System] = &[
-    System {
-        name: "Ubuntu, Debian, Linux Mint, Raspberry Pi OS",
-        ids: &["debian", "ubuntu"],
-        command: "sudo apt update && sudo apt install ffmpeg transmission-daemon minidlna curl gzip",
-        note: DEBIAN_NOTE,
-        after: DEBIAN_AFTER,
-    },
-    System {
-        name: "Arch, Manjaro, EndeavourOS, CachyOS",
-        ids: &["arch"],
-        command: "sudo pacman -Syu --needed ffmpeg transmission-cli minidlna curl gzip",
-        note: "",
-        after: "",
-    },
-    System {
-        name: "Fedora",
-        ids: &["fedora"],
-        command: "sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && sudo dnf install --allowerasing ffmpeg transmission-daemon minidlna curl gzip",
-        note: "Prima parte adaugă depozitul RPM Fusion, pentru că FFmpeg din Fedora nu are toate codecurile.",
-        after: "",
-    },
-    System {
-        name: "openSUSE Tumbleweed",
-        ids: &["opensuse-tumbleweed"],
-        command: "sudo zypper addrepo -cfp 90 https://ftp.gwdg.de/pub/linux/misc/packman/suse/openSUSE_Tumbleweed/Essentials packman-essentials ; sudo zypper install --allow-vendor-change --from packman-essentials ffmpeg && sudo zypper install transmission-daemon minidlna curl gzip",
-        note: "Prima parte adaugă depozitul Packman, pentru că FFmpeg din openSUSE nu poate citi H.264 și HEVC. Acceptă cheia lui când ți se cere.",
-        after: "",
-    },
-    System {
-        name: "Alpine",
-        ids: &["alpine"],
-        command: "doas apk add ffmpeg transmission-daemon minidlna curl gzip",
-        note: "",
-        after: "",
-    },
-];
-
-fn system(os_release: &str) -> Option<&'static System> {
-    let value = |key: &str| {
-        os_release.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default().trim_matches('"')
-    };
-    // Derivatele de RHEL se declară înrudite cu Fedora, dar comanda ei nu merge acolo.
-    if value("ID_LIKE").contains("rhel") || value("ID") == "rhel" {
-        return None;
-    }
-    let ids = [value("ID"), value("ID_LIKE")].join(" ");
-    ids.split_whitespace().find_map(|id| SYSTEMS.iter().find(|s| s.ids.contains(&id)))
 }
 
 /// Unele distribuții livrează FFmpeg fără HEVC, formatul celor mai multe filme 4K.
@@ -124,34 +59,30 @@ fn decodes_hevc(ffmpeg: &Path) -> bool {
 }
 
 fn tools() -> Vec<Check> {
-    let mut all = vec![match (find("ffmpeg"), find("ffprobe")) {
+    vec![match (find("ffmpeg"), find("ffprobe")) {
         (Some(f), Some(_)) if decodes_hevc(&f) => check("FFmpeg", "ok", "Pregătește filmele pentru televizor"),
         (Some(_), Some(_)) => check("FFmpeg", "warn", "Versiunea instalată nu știe HEVC, deci filmele 4K nu vor avea imagine în BoxTV"),
-        _ => check("FFmpeg", "missing", "Pregătește filmele pentru televizor. Nu e instalat."),
-    }];
-    if find("curl").is_none() || find("gzip").is_none() {
-        all.push(check("curl și gzip", "missing", "Aduc notele IMDb. Nu sunt instalate."));
-    }
-    all
+        _ => check("FFmpeg", "missing", "Pregătește filmele pentru televizor. Lipsește."),
+    }]
 }
 
 fn render(checks: Vec<Check>, form: minijinja::Value) -> Reply<Html<String>> {
     let done = checks.iter().all(|c| matches!(c.state, "ok" | "warn"));
     let install = checks.iter().any(|c| matches!(c.state, "missing"));
-    let system = system(&fs::read_to_string("/etc/os-release").unwrap_or_default());
     web::setup_page(context! {
-        ..form, ..context! { checks => Serde(checks), done, install, system => Serde(system), systems => Serde(SYSTEMS) }
+        ..form, ..context! { checks => Serde(checks), done, install }
     })
 }
 
-/// Pagina pentru instalările în care Transmission și ReadyMedia sunt administrate din afară.
+/// Pagina de când aplicația e pornită, inclusiv cu un Transmission administrat din afară.
 pub fn external(app: &App) -> Reply<Html<String>> {
     let answers = |name, ok: bool, what: &str, url: &str| {
         if ok { check(name, "ok", what) } else { check(name, "bad", format!("{what}. Nu răspunde la {url}")) }
     };
     let mut all = tools();
     all.push(answers("Transmission", app.transmission.torrents().is_ok(), "Descarcă torrentele", &app.cfg.rpc_url));
-    all.push(answers("ReadyMedia", app.dlna.server_name().is_ok(), "Trimite filmele la televizor", &app.cfg.dlna_url));
+let broken = app.db.status("dlna")?.map_or(String::new(), |(v, _)| v);
+    all.push(if broken.is_empty() { check("Televizorul", "ok", "Vede biblioteca prin DLNA, sub numele BoxTV") } else { check("Televizorul", "bad", broken) });
     all.push(check("Folderul pentru filme", "ok", app.cfg.library.display().to_string()));
     render(all, context! {})
 }
@@ -329,44 +260,31 @@ fn lan_address() -> Option<String> {
     Some(socket.local_addr().ok()?.ip().to_string())
 }
 
-/// Ține pornite programele și întoarce configurarea când răspund amândouă.
-fn supervise(s: &Setup, transmission: &mut Service, dlna: &mut Service) -> Result<Option<Config>> {
+/// Ține pornit Transmission și întoarce configurarea când răspunde.
+fn supervise(s: &Setup, transmission: &mut Service) -> Result<Option<Config>> {
     let settings = s.settings.lock().unwrap().clone();
     let cfg = settings.folder.filter(|f| f.is_dir()).map(|f| Config::standalone(&f, &s.data)).transpose()?;
-    let mut checks = vec![];
-    for (name, program, what) in [
-        ("Transmission", "transmission-daemon", "Descarcă torrentele"),
-        ("ReadyMedia", "minidlnad", "Trimite filmele la televizor"),
-    ] {
-        let is_torrent = program == "transmission-daemon";
-        let service = if is_torrent { &mut *transmission } else { &mut *dlna };
-        checks.push(match (find(program), &cfg) {
-            (None, _) => check(name, "missing", format!("{what}. Nu e instalat.")),
-            (_, None) => check(name, "ok", format!("{what}. Pornește după ce alegi folderul.")),
-            (Some(path), Some(cfg)) => {
-                let kept = if is_torrent { service.transmission(&path, cfg, &s.data) } else { service.dlna(&path, cfg, &s.data) };
-                if let Err(e) = kept {
-                    service.error = format!("{e:#}");
-                }
-                // Un alt program pe același port ar putea răspunde în locul celui pornit de noi.
-                let answers = service.alive() && if is_torrent {
-                    Transmission::new(&cfg.rpc_url).torrents().is_ok()
-                } else {
-                    Dlna::new(&cfg.dlna_url).server_name().is_ok()
-                };
-                if answers {
-                    service.error.clear();
-                    check(name, "ok", what)
-                } else if service.error.is_empty() {
-                    check(name, "busy", format!("{what}. Pornește…"))
-                } else {
-                    check(name, "bad", format!("{}. Reîncerc în câteva secunde.", service.error.trim_end_matches('.')))
-                }
+    let (name, what) = ("Transmission", "Descarcă torrentele");
+    let state = match (find("transmission-daemon"), &cfg) {
+        (None, _) => check(name, "missing", format!("{what}. Lipsește.")),
+        (_, None) => check(name, "ok", format!("{what}. Pornește după ce alegi folderul.")),
+        (Some(path), Some(cfg)) => {
+            if let Err(e) = transmission.transmission(&path, cfg, &s.data) {
+                transmission.error = format!("{e:#}");
             }
-        });
-    }
-    let ok = checks.iter().all(|c| c.state == "ok");
-    *s.services.lock().unwrap() = checks;
+            // Un alt program pe același port ar putea răspunde în locul celui pornit de noi.
+            if transmission.alive() && Transmission::new(&cfg.rpc_url).torrents().is_ok() {
+                transmission.error.clear();
+                check(name, "ok", what)
+            } else if transmission.error.is_empty() {
+                check(name, "busy", format!("{what}. Pornește…"))
+            } else {
+                check(name, "bad", format!("{}. Reîncerc în câteva secunde.", transmission.error.trim_end_matches('.')))
+            }
+        }
+    };
+    let ok = state.state == "ok";
+    *s.services.lock().unwrap() = vec![state];
     let has_password = s.auth.has_password()?;
     let tools = tools().iter().all(|c| c.state != "missing");
     Ok(cfg.filter(|_| ok && tools && has_password))
@@ -422,11 +340,10 @@ pub fn main() -> Result<()> {
 
     fs::create_dir_all(s.data.join("transmission"))?;
     let mut transmission = Service::new(s.data.join("transmission.log"));
-    let mut dlna = Service::new(s.data.join("minidlna.log"));
     let mut job: Option<thread::JoinHandle<Result<()>>> = None;
     let mut result = Ok(());
     while !worker::stopping() {
-        match supervise(&s, &mut transmission, &mut dlna) {
+        match supervise(&s, &mut transmission) {
             Ok(Some(cfg)) if job.is_none() => match App::new(cfg) {
                 Ok(app) => {
                     let app = Arc::new(app);
@@ -449,7 +366,6 @@ pub fn main() -> Result<()> {
         result = job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("Procesarea s-a oprit neașteptat")));
     }
     transmission.stop();
-    dlna.stop();
     runtime.shutdown_background();
     result
 }
@@ -457,19 +373,6 @@ pub fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn picks_the_command_for_the_system() {
-        let name = |text: &str| system(text).map(|s| s.ids[0]);
-        assert_eq!(name("NAME=x\nID=ubuntu\nID_LIKE=debian\n"), Some("debian"));
-        assert_eq!(name("ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n"), Some("debian"));
-        assert_eq!(name("ID=cachyos\nID_LIKE=arch"), Some("arch"));
-        assert_eq!(name("ID=fedora"), Some("fedora"));
-        assert_eq!(name("ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\""), None);
-        assert_eq!(name("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\""), Some("opensuse-tumbleweed"));
-        assert_eq!(name("ID=nixos"), None);
-        assert_eq!(name(""), None);
-    }
 
     #[test]
     fn first_choices_are_kept() {

@@ -9,6 +9,7 @@ mod managed;
 mod media;
 mod names;
 mod setup;
+mod ssdp;
 mod stills;
 mod transmission;
 mod tv;
@@ -22,7 +23,7 @@ pub struct App {
     db: db::Db,
     auth: std::sync::Arc<auth::Auth>,
     transmission: transmission::Transmission,
-    dlna: dlna::Dlna,
+    dlna: std::sync::Arc<dlna::Dlna>,
 }
 
 impl App {
@@ -30,9 +31,9 @@ impl App {
         let db = db::Db::open(&cfg.db)?;
         Ok(Self {
             auth: std::sync::Arc::new(auth::Auth::new(db.clone())?),
+            dlna: std::sync::Arc::new(dlna::Dlna::new(&cfg, &db)?),
             db,
             transmission: transmission::Transmission::new(&cfg.rpc_url),
-            dlna: dlna::Dlna::new(&cfg.dlna_url),
             cfg,
         })
     }

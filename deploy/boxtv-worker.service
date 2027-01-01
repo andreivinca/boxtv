@@ -1,5 +1,5 @@
 [Unit]
-Description=BoxTV worker: Transmission, FFmpeg and DLNA checks
+Description=BoxTV worker: Transmission, FFmpeg and the DLNA server
 
 [Service]
 ExecStart=%h/.local/bin/boxtv worker
@@ -7,8 +7,6 @@ Restart=on-failure
 RestartSec=5
 # Doar workerul primește semnalul; el oprește FFmpeg și repune lucrarea în coadă.
 KillMode=mixed
-Nice=10
-IOSchedulingClass=idle
 NoNewPrivileges=yes
 UMask=0077
 

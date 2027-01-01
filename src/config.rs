@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 pub const GIB: i64 = 1 << 30;
 pub const WARN_FREE: i64 = 30 * GIB;
-/// Porturile programelor pornite de BoxTV; diferă de cele obișnuite, ca să nu se bată cu servicii existente.
+/// Porturile pentru Transmission și pentru televizor; diferă de cele obișnuite, ca să nu se bată cu servicii existente.
 pub const RPC_PORT: u16 = 8791;
 pub const DLNA_PORT: u16 = 8792;
 
@@ -21,7 +21,10 @@ pub struct Config {
     pub rpc_url: String,
     /// Dosarul `downloads` așa cum îl vede Transmission în container.
     pub rpc_root: PathBuf,
-    pub dlna_url: String,
+    /// Adresa serverului pentru televizor.
+    pub dlna_listen: String,
+    /// Numele văzut pe televizor.
+    pub dlna_name: String,
     pub listen: String,
     pub margin: i64,
     /// De unde luăm fișierele IMDb; gol înseamnă fără note.
@@ -45,13 +48,14 @@ impl Config {
             .collect();
         cfg.rpc_url = var("BOXTV_RPC", &cfg.rpc_url);
         cfg.rpc_root = var("BOXTV_RPC_ROOT", "/downloads").into();
-        cfg.dlna_url = var("BOXTV_DLNA", &cfg.dlna_url).trim_end_matches('/').into();
         cfg.listen = var("BOXTV_LISTEN", &cfg.listen);
         cfg.common()
     }
 
     fn common(mut self) -> Result<Self> {
         self.margin = var("BOXTV_MARGIN_GIB", "20").parse::<i64>().context("BOXTV_MARGIN_GIB invalid")? * GIB;
+        self.dlna_name = var("BOXTV_NAME", &self.dlna_name);
+        self.dlna_listen = var("BOXTV_DLNA_LISTEN", &self.dlna_listen);
         self.imdb_url = var("BOXTV_IMDB", &self.imdb_url);
         Ok(self)
     }
@@ -66,7 +70,6 @@ impl Config {
             work: folder.join(".lucru"),
             db: data.join("boxtv.db"),
             rpc_url: format!("http://127.0.0.1:{RPC_PORT}/transmission/rpc"),
-            dlna_url: format!("http://127.0.0.1:{DLNA_PORT}"),
             ..Self::at(folder)
         }
         .common()
@@ -82,7 +85,8 @@ impl Config {
             legacy_units: vec![],
             rpc_url: "http://127.0.0.1:9091/transmission/rpc".into(),
             rpc_root: "/downloads".into(),
-            dlna_url: "http://127.0.0.1:8200".into(),
+            dlna_listen: format!("0.0.0.0:{DLNA_PORT}"),
+            dlna_name: "BoxTV".into(),
             listen: "127.0.0.1:8790".into(),
             margin: 20 * GIB,
             imdb_url: "https://datasets.imdbws.com".into(),

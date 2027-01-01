@@ -1,18 +1,61 @@
-//! Transmission și ReadyMedia pornite de BoxTV, fără root și separat de cele instalate ca servicii de sistem.
+//! Programele folosite de BoxTV și Transmission, pornit fără root și separat de cel instalat ca serviciu de sistem.
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 
-use crate::config::{Config, DLNA_PORT, RPC_PORT};
+use crate::config::{Config, RPC_PORT};
 
 const PEER_PORT: u16 = 51414;
 
-/// Programele de sistem pot sta în `sbin`, care pe unele distribuții lipsește din PATH-ul utilizatorului.
+/// Programele incluse stau în `programe`, lângă executabil. Cine compilează din surse le are în sistem.
 pub fn find(program: &str) -> Option<PathBuf> {
+    included(program).or_else(|| installed(program))
+}
+
+fn included(name: &str) -> Option<PathBuf> {
+    static DIR: LazyLock<Option<PathBuf>> = LazyLock::new(|| Some(std::env::current_exe().ok()?.parent()?.join("programe")));
+    DIR.as_ref().map(|d| d.join(name)).filter(|p| p.is_file())
+}
+
+/// `find`, dar o eroare clară în loc de nimic.
+pub fn command(program: &str) -> Result<Command> {
+    Ok(Command::new(find(program).with_context(|| format!("Lipsește programul {program}"))?))
+}
+
+/// FFmpeg-ul inclus nu poate folosi placa video (NVENC, VAAPI); pentru codecurile pe care nu le are îl încercăm pe cel din sistem.
+pub fn ffmpeg_for(args: &[OsString]) -> Result<Command> {
+    static ENCODERS: LazyLock<String> = LazyLock::new(|| {
+        let listed = included("ffmpeg").and_then(|f| Command::new(f).args(["-v", "quiet", "-encoders"]).output().ok());
+        listed.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    });
+    let missing = |codec: &str| codec != "copy" && !ENCODERS.lines().any(|l| l.split_whitespace().nth(1) == Some(codec));
+    let special = included("ffmpeg").is_some()
+        && args.windows(2).any(|a| (a[0] == "-c:v" || a[0] == "-c:a") && a[1].to_str().is_some_and(missing));
+    let mut ffmpeg = match installed("ffmpeg").filter(|_| special) {
+        Some(system) => Command::new(system),
+        None => command("ffmpeg")?,
+    };
+    // O conversie nu trebuie să întrerupă filmul la care se uită cineva.
+    // SAFETY: ambele sunt apeluri de sistem simple, permise între fork și exec. Dacă eșuează, rămâne prioritatea obișnuită.
+    unsafe {
+        ffmpeg.pre_exec(|| {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            // ioprio_set(IOPRIO_WHO_PROCESS, acest proces, clasa „idle”)
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+            Ok(())
+        });
+    }
+    Ok(ffmpeg)
+}
+
+/// Programele de sistem pot sta în `sbin`, care pe unele distribuții lipsește din PATH-ul utilizatorului.
+fn installed(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
         .chain(["/usr/sbin", "/usr/local/sbin", "/sbin", "/usr/bin", "/usr/local/bin"].map(PathBuf::from))
@@ -91,57 +134,18 @@ impl Service {
         c.arg("-f").arg("-g").arg(data.join("transmission"));
         c.args(["-T", "-r", "127.0.0.1", "-a", "127.0.0.1", "-p", &RPC_PORT.to_string(), "-P", &PEER_PORT.to_string()]);
         c.arg("-w").arg(&cfg.downloads).arg("--no-incomplete-dir");
+        // Transmission e compilat static și nu știe unde ține sistemul certificatele.
+        if let Some(certificates) = included("certificate.pem") {
+            c.env("CURL_CA_BUNDLE", certificates);
+        }
         self.keep(c, "")
     }
 
-    pub fn dlna(&mut self, program: &Path, cfg: &Config, data: &Path) -> Result<()> {
-        let dir = data.join("minidlna");
-        fs::create_dir_all(&dir)?;
-        let conf = dlna_config(&cfg.library, &dir, default_interface().as_deref());
-        let file = dir.join("minidlna.conf");
-        fs::write(&file, &conf)?;
-        let mut c = Command::new(program);
-        c.arg("-S").arg("-f").arg(&file).arg("-P").arg(dir.join("minidlna.pid"));
-        self.keep(c, &conf)
-    }
-}
-
-fn dlna_config(library: &Path, dir: &Path, interface: Option<&str>) -> String {
-    let (library, dir) = (library.display(), dir.display());
-    let interface = interface.map_or(String::new(), |i| format!("network_interface={i}\n"));
-    format!(
-        "port={DLNA_PORT}\n{interface}friendly_name=BoxTV\nmedia_dir=V,{library}\ndb_dir={dir}\nlog_dir={dir}\n\
-         inotify=yes\nnotify_interval=30\nroot_container=B\nstrict_dlna=no\nenable_tivo=no\n"
-    )
-}
-
-/// ReadyMedia folosește doar câteva interfețe, iar cele Docker ar putea-o lăsa pe dinafară pe cea din LAN.
-fn default_interface() -> Option<String> {
-    route(&fs::read_to_string("/proc/net/route").ok()?)
-}
-
-fn route(table: &str) -> Option<String> {
-    table
-        .lines()
-        .skip(1)
-        .map(|l| l.split_whitespace().collect::<Vec<_>>())
-        .filter(|c| c.len() > 7 && c[1] == "00000000" && c[7] == "00000000")
-        .min_by_key(|c| c[6].parse::<u32>().unwrap_or(u32::MAX))
-        .map(|c| c[0].to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn picks_the_default_route() {
-        let head = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n";
-        let rows = "docker0 000011AC 00000000 0001 0 0 0 0000FFFF 0 0 0\nwlan0 00000000 0101A8C0 0003 0 0 600 00000000 0 0 0\n\
-                    eth0 00000000 0101A8C0 0003 0 0 100 00000000 0 0 0\n";
-        assert_eq!(route(&format!("{head}{rows}")).as_deref(), Some("eth0"));
-        assert_eq!(route(head), None);
-    }
 
     #[test]
     fn restarts_only_when_needed_and_reports_failures() {

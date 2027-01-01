@@ -199,10 +199,7 @@ input[type=checkbox] { display: inline-block; width: 20px; height: 20px; min-hei
 .chips label:hover { border-color: #5a5d65; }
 textarea[name$=_command] { font: .87rem/1.5 ui-monospace, monospace; }
 .fills { display: flex; flex-wrap: wrap; gap: 7px; margin: -8px 0 18px; } .fills button { min-height: 34px; padding: 5px 13px; font-size: .84rem; }
-.command { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; padding: 10px 10px 10px 16px; border-radius: 12px; background: var(--bg); }
-.command code { flex: 1; min-width: 0; font: .87rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
-.panel h2 + p { margin-top: -8px; } .panel h3 { margin: 18px 0 0; font-size: .94rem; font-weight: 600; }
-.others { margin-top: 18px; } .others summary { color: var(--soft); cursor: pointer; font-weight: 550; }
+.panel h2 + p { margin-top: -8px; }
 .hint { color: var(--soft); font-size: .87rem; margin-top: 10px; } form .hint { margin: -8px 0 16px; }
 .login { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; }
 .login header, .login footer { display: none; }

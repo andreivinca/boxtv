@@ -27,27 +27,28 @@ jobs:
           - { arch: x86_64, runner: ubuntu-24.04 }
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Compilează static
-        run: |
-          mkdir -p target/musl
-          docker run --rm -v "$PWD:/src:ro" -v "$PWD/target/musl:/build" rust:1-alpine sh -c \
-            'apk add -q musl-dev && cargo build --release --locked --manifest-path /src/Cargo.toml --target-dir /build'
-      - name: Instalare de la zero pe Debian
-        run: BOXTV_BIN=target/musl/release/boxtv tests/setup.sh debian
-      - name: Împachetează
-        run: |
-          mkdir dist
-          cp target/musl/release/boxtv LICENSE README.md dist/
-          tar -C dist --owner=0 --group=0 -czf "boxtv-linux-${{ matrix.arch }}.tar.gz" boxtv LICENSE README.md
+      - name: Programele deja compilate
+        uses: actions/cache@v5
+        with:
+          path: target/programs
+          key: programs-${{ matrix.arch }}-${{ hashFiles('programs/**') }}
+      - name: Compilează static și împachetează
+        run: deploy/package.sh
+      - name: Instalare de la zero pe patru distribuții
+        run: tests/setup.sh
+      # Licențele GPL cer sursele exacte ale programelor incluse.
+      - name: Sursele programelor
+        if: matrix.arch == 'x86_64'
+        run: tar -cf target/pachet/boxtv-surse-programe.tar programs -C target/programs sources
       - uses: actions/upload-artifact@v7
         with:
           name: boxtv-linux-${{ matrix.arch }}
-          path: boxtv-linux-${{ matrix.arch }}.tar.gz
+          path: target/pachet/*.tar*
           if-no-files-found: error
 
   release:
@@ -72,5 +73,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd files
-          sha256sum *.tar.gz > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "BoxTV ${GITHUB_REF_NAME#v}" --generate-notes *.tar.gz SHA256SUMS
+          sha256sum *.tar* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "BoxTV ${GITHUB_REF_NAME#v}" --generate-notes *.tar* SHA256SUMS

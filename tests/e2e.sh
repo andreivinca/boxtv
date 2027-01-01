@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Testul de acceptanță din docs.md, pe un Transmission și un ReadyMedia izolate.
+# Testul de acceptanță din docs.md, pe un Transmission izolat; serverul pentru televizor ascultă doar local.
 # KEEP=1 lasă mediul pornit pentru inspecție (interfața: http://127.0.0.1:18790).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,16 +10,16 @@ cleanup() {
   [[ -n $web ]] && kill "$web" 2>/dev/null || true
   [[ -n $worker ]] && kill "$worker" 2>/dev/null || true
   wait || true
-  docker rm -f boxtv-e2e-transmission boxtv-e2e-dlna >/dev/null 2>&1 || true
+  docker rm -f boxtv-e2e-transmission >/dev/null 2>&1 || true
 }
 cleanup; rm -rf "$root"
 trap cleanup EXIT
 media=$root/media; d=$media/downloads
-mkdir -p "$d" "$media"/{TV,work,config,db} "$root"/{src/Show.S01.1080p,bin}
+mkdir -p "$d" "$media"/{TV,work,config} "$root"/{src/Show.S01.1080p,bin}
 
 export BOXTV_MEDIA=$media BOXTV_DB=$root/state/boxtv.db BOXTV_LEGACY_UNITS='' BOXTV_LISTEN=127.0.0.1:18790 \
-  BOXTV_RPC=http://127.0.0.1:19091/transmission/rpc BOXTV_DLNA=http://127.0.0.1:18200 BOXTV_IMDB=file://$root/imdb
-ui=http://127.0.0.1:18790
+  BOXTV_RPC=http://127.0.0.1:19091/transmission/rpc BOXTV_DLNA_LISTEN=127.0.0.1:18200 BOXTV_IMDB=file://$root/imdb
+ui=http://127.0.0.1:18790 tv=http://127.0.0.1:18200
 say() { printf '\n== %s\n' "$*"; }
 fail() { echo "EȘEC: $*"; tail -n 15 "$root"/*.log; sql "SELECT rel_path,state,note FROM media"; files | jq -c ".arguments.torrents[]|[.status,.fileStats]"; exit 1; }
 until_ok() { local what=$1; shift; for _ in $(seq 120); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep .5; done; fail "$what"; }
@@ -34,8 +34,8 @@ rpc() { curl -m 10 -sS -H "X-Transmission-Session-Id: $(session)" "$BOXTV_RPC" -
 files() { rpc '{"method":"torrent-get","arguments":{"fields":["name","status","fileStats","files"]}}'; }
 start_worker() { PATH=$root/bin:$PATH "$bin" worker >>"$root/worker.log" 2>&1 & worker=$!; }
 stop_worker() { kill "$worker"; wait "$worker" || true; worker=''; }
-dlna_titles() { curl -sS "$BOXTV_DLNA/ctl/ContentDir" -H 'Content-Type: text/xml' -H 'SOAPAction: "urn:schemas-upnp-org:service:ContentDirectory:1#Browse"' \
-  -d '<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Browse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><ObjectID>2$8</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>0</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>' \
+dlna_titles() { curl -sS "$tv/ctl/ContentDir" -H 'Content-Type: text/xml' -H 'SOAPAction: "urn:schemas-upnp-org:service:ContentDirectory:1#Search"' \
+  -d '<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:Search xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1"><ContainerID>0</ContainerID><SearchCriteria>*</SearchCriteria><Filter>*</Filter><StartingIndex>0</StartingIndex><RequestedCount>0</RequestedCount><SortCriteria></SortCriteria></u:Search></s:Body></s:Envelope>' \
   | grep -o 'dc:title&gt;[^&]*' ; }
 
 say "Pregătesc sursele"
@@ -67,13 +67,8 @@ say "Pornesc serviciile izolate"
 docker run -d --name boxtv-e2e-transmission --user "$(id -u):$(id -g)" --entrypoint transmission-daemon -v "$media/config:/config" -v "$d:/downloads" \
   -v "$root/src:/src:ro" -p 127.0.0.1:19091:9091 lscr.io/linuxserver/transmission:latest \
   -f -g /config -a '*' -T -w /downloads --no-incomplete-dir -O -Y >/dev/null
-printf '%s\n' port=8200 network_interface=eth0 friendly_name=testdev media_dir=V,/media db_dir=/db log_dir=/tmp inotify=yes \
-  notify_interval=30 root_container=B strict_dlna=no enable_tivo=no >"$root/minidlna.conf"
-docker run -d --name boxtv-e2e-dlna --user "$(id -u):$(id -g)" --tmpfs /tmp -v "$root/minidlna.conf:/etc/minidlna.conf:ro" \
-  -v "$media/db:/db" -v "$media/TV:/media:ro" -p 127.0.0.1:18200:8200 boxdev-readymedia:1 >/dev/null
 until_ok "Transmission pornit" eval '[[ -n $(session) ]]'
 rpc '{"method":"session-set","arguments":{"rename-partial-files":true}}' >/dev/null
-until_ok "ReadyMedia pornit" curl -fsS "$BOXTV_DLNA/rootDesc.xml"
 for x in Show.S01.1080p Some.Movie.2020.1080p.mp4; do
   docker exec boxtv-e2e-transmission transmission-create -o "/config/$x.torrent" "/src/$x" >/dev/null
 done
@@ -92,7 +87,7 @@ check "duplicatul e recunoscut" jq -e .duplicate <<<"$(api -F lang=rum -F "file=
 check "duplicatul nu schimbă limba" test "$(sql 'SELECT sub_lang FROM torrents')" = eng
 rpc "{\"method\":\"torrent-verify\",\"arguments\":{\"ids\":[\"$hash\"]}}" >/dev/null
 until_ok "E01 gata pe TV în timp ce E02 lipsește" state E01 ready
-check "calea din meniul TV" test "$(sql "SELECT tv_path FROM media WHERE rel_path LIKE '%E01%'")" = "testdev → Seriale → Show → Sezonul 01 → Show S01E01 - Pilot · IMDb 7,6"
+check "calea din meniul TV" test "$(sql "SELECT tv_path FROM media WHERE rel_path LIKE '%E01%'")" = "BoxTV → Seriale → Show → Sezonul 01 → Show S01E01 - Pilot · IMDb 7,6"
 check "E02 nu e gata" state E02 new
 check "E02 apare pe pagina serialului cât se descarcă" grep -q "Second" <<<"$(curl -fsS "$ui/serial/Show")"
 until_ok "E02 are prioritate mare" jq -e '[.arguments.torrents[0].fileStats[].priority] | .[1]==1 and .[2]==0' <<<"$(files)"
@@ -126,8 +121,8 @@ until_ok "imaginea apare înainte de conversie" curl -fsS "$ui/still/$hash/1"
 stop_worker; unset BOXTV_MARGIN_GIB; start_worker
 until_ok "E02 gata pe TV" state E02 ready
 until_ok "E03 (VP9) cere atenție" state E03 attention
-docker restart -t 2 boxtv-e2e-transmission boxtv-e2e-dlna >/dev/null; stop_worker; start_worker
-until_ok "ReadyMedia repornit" curl -fsS "$BOXTV_DLNA/rootDesc.xml"
+docker restart -t 2 boxtv-e2e-transmission >/dev/null; stop_worker; start_worker
+until_ok "serverul pentru televizor a repornit" curl -fsS "$tv/rootDesc.xml"
 until_ok "fiecare episod o singură dată" eval '[[ $(dlna_titles | grep -c "E01 - Pilot") == 1 && $(dlna_titles | grep -c "E02 - Second") == 1 ]]'
 
 say "Șterg copia și o refac"
@@ -143,7 +138,7 @@ until_ok "copia refăcută, în română" eval 'state E01 ready && [[ $(col E01 
 
 say "Corectez titlul"
 api --data-urlencode "title=Alt Serial" "$ui/api/torrent/$hash/title"; echo
-until_ok "episoadele mutate și reindexate" eval '[[ $(col E01 state,tv_path)$(col E02 state,tv_path) == ready*Alt\ Serial*ready*Alt\ Serial* ]]'
+until_ok "episoadele mutate și în noul loc pe televizor" eval '[[ $(col E01 state,tv_path)$(col E02 state,tv_path) == ready*Alt\ Serial*ready*Alt\ Serial* ]]'
 check "dosarul vechi a dispărut" test ! -e "$media/TV/Seriale/Show"
 
 say "Film MP4 deja compatibil"
@@ -182,12 +177,12 @@ api -d value=delete "$ui/api/torrent/$hash/original" >/dev/null
 until_ok "originalele E01 și E02 șterse automat" eval '[[ $(col E01 original_gone)$(col E02 original_gone) == 11 && $(ls "$d/Show.S01.1080p") == Show.S01E03.Bad.1080p.mkv ]]'
 check "E03, neconvertit, își păstrează originalul" test "$(col E03 original_gone)" = 0
 say "Alt televizor, cu conversia imaginii"
-tv() { curl -s -o /dev/null -w '%{http_code}' -H 'X-BoxTV: 1' --data-urlencode "name=$1" --data-urlencode "video_command=$2" -d 'video.h264=1&height=1080&audio.ac3=1&channels=6' --data-urlencode "audio_command=$3" "$ui/api/tv/nou"; }
+add_tv() { curl -s -o /dev/null -w '%{http_code}' -H 'X-BoxTV: 1' --data-urlencode "name=$1" --data-urlencode "video_command=$2" -d 'video.h264=1&height=1080&audio.ac3=1&channels=6' --data-urlencode "audio_command=$3" "$ui/api/tv/nou"; }
 ac3='-c:a ac3 -b:a 640k'
-check "comanda cu o cale e refuzată" test "$(tv Rau '-c:v libx264 /tmp/x.mp4' "$ac3")" = 400
-check "comanda greșită e refuzată la salvare" test "$(tv Rau '-c:v libx264 -preset inexistent' "$ac3")" = 400
-check "comanda care produce alt format e refuzată" test "$(tv Rau '-c:v libx265 -preset ultrafast' "$ac3")" = 400
-check "televizorul se salvează" test "$(tv Proba '-c:v libx264 -preset veryfast -pix_fmt yuv420p' "$ac3")" = 200
+check "comanda cu o cale e refuzată" test "$(add_tv Rau '-c:v libx264 /tmp/x.mp4' "$ac3")" = 400
+check "comanda greșită e refuzată la salvare" test "$(add_tv Rau '-c:v libx264 -preset inexistent' "$ac3")" = 400
+check "comanda care produce alt format e refuzată" test "$(add_tv Rau '-c:v libx265 -preset ultrafast' "$ac3")" = 400
+check "televizorul se salvează" test "$(add_tv Proba '-c:v libx264 -preset veryfast -pix_fmt yuv420p' "$ac3")" = 200
 check "nu rămân fișiere de probă" test ! -e "$media/work/boxtv-job-proba"
 id=$(sql "SELECT id FROM tvs WHERE name='Proba'")
 check "pagina televizorului" curl -fsS "$ui/setari/televizoare/$id"

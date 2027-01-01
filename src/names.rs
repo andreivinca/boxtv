@@ -104,7 +104,7 @@ pub fn parse(path: &str, torrent: &str) -> Media {
     Media { kind: "film".into(), title: unknown(title), year, ..Default::default() }
 }
 
-/// Un singur segment de cale, sigur și acceptat de ReadyMedia.
+/// Un singur segment de cale, sigur și pe discurile folosite de Windows.
 fn safe(text: &str, limit: usize) -> String {
     let text: String =
         text.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();

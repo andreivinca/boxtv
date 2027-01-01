@@ -2,12 +2,13 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use anyhow::{Context, Result, ensure};
 
 use crate::config::Config;
 use crate::db::Media;
+use crate::managed;
 use crate::media::{self, Color};
 
 const WIDTH: usize = 960;
@@ -76,7 +77,7 @@ pub fn create(video: &Path, out: &Path) -> Result<()> {
     let hdr = color != Color::Sdr;
     let format = if hdr { "yuv444p10le" } else { "rgb24" };
     // După generic, dar destul de devreme ca să nu dezvăluie finalul.
-    let shot = Command::new("ffmpeg")
+    let shot = managed::command("ffmpeg")?
         .args(["-nostdin", "-v", "error", "-protocol_whitelist", "file", "-ss"])
         .arg(format!("{:.1}", info.duration()? * 0.15))
         .arg("-i")
@@ -90,7 +91,7 @@ pub fn create(video: &Path, out: &Path) -> Result<()> {
 
     fs::create_dir_all(out.parent().context("Cale invalidă")?)?;
     let tmp = out.with_extension("tmp.jpg");
-    let mut encoder = Command::new("ffmpeg")
+    let mut encoder = managed::command("ffmpeg")?
         .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{WIDTH}x{height}")])
         .args(["-i", "pipe:0", "-frames:v", "1", "-update", "1", "-q:v", "4"])
         .arg(&tmp)

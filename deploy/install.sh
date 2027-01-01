@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Instalează sau actualizează BoxTV. Transmission și ReadyMedia rulează din ~/boxtv/compose.yaml.
+# Instalează sau actualizează BoxTV. Transmission rulează din ~/boxtv/compose.yaml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 units=$HOME/.config/systemd/user

@@ -1,10 +1,14 @@
 //! Notele IMDb, din fișierele publice pentru uz personal. Căutarea se face local: titlurile nu pleacă nicăieri.
 //! Fișierele se citesc din mers și nu se păstrează pe disc.
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use flate2::read::MultiGzDecoder;
 use rusqlite::params;
 
 use crate::db::{Db, now};
@@ -22,37 +26,79 @@ struct Saved {
     refresh: bool,
 }
 
-struct Kill(Child);
-impl Drop for Kill {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+/// Bucățile descărcate de un fir separat, ca oprirea și conexiunile blocate să nu țină pe loc procesarea.
+struct Download {
+    parts: Receiver<io::Result<Vec<u8>>>,
+    part: io::Cursor<Vec<u8>>,
+    stop: fn() -> bool,
+}
+
+impl Read for Download {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let mut waited = 0;
+        loop {
+            let n = self.part.read(out)?;
+            if n > 0 || out.is_empty() {
+                return Ok(n);
+            }
+            match self.parts.recv_timeout(Duration::from_secs(1)) {
+                Ok(part) => self.part = io::Cursor::new(part?),
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(RecvTimeoutError::Timeout) if (self.stop)() => return Err(io::Error::other("Oprit")),
+                Err(RecvTimeoutError::Timeout) if waited >= 60 => return Err(io::ErrorKind::TimedOut.into()),
+                Err(RecvTimeoutError::Timeout) => waited += 1,
+            }
+        }
     }
+}
+
+fn open(url: &str) -> Result<Box<dyn Read + Send>> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return Ok(Box::new(File::open(path)?));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(3600)))
+        .build()
+        .into();
+    Ok(Box::new(agent.get(url).call()?.into_body().into_reader()))
+}
+
+fn download(url: String, stop: fn() -> bool) -> Download {
+    let (send, parts) = sync_channel(8);
+    thread::spawn(move || {
+        let mut body = match open(&url) {
+            Ok(body) => body,
+            Err(e) => return drop(send.send(Err(io::Error::other(format!("{e:#}"))))),
+        };
+        loop {
+            let mut part = vec![0; 1 << 16];
+            let read = body.read(&mut part);
+            let more = matches!(read, Ok(n) if n > 0);
+            // Se oprește la sfârșit, la eroare sau când nu mai ascultă nimeni.
+            let sent = match read {
+                Ok(0) => return,
+                Ok(n) => {
+                    part.truncate(n);
+                    send.send(Ok(part))
+                }
+                Err(e) => send.send(Err(e)),
+            };
+            if !more || sent.is_err() {
+                return;
+            }
+        }
+    });
+    Download { parts, part: io::Cursor::default(), stop }
 }
 
 /// Trece prin rândurile unui fișier, împărțite pe coloane.
 fn scan(base: &str, file: &str, stop: fn() -> bool, mut row: impl FnMut(&[&str])) -> Result<()> {
     let url = format!("{}/title.{file}.tsv.gz", base.trim_end_matches('/'));
-    let mut curl = Kill(
-        Command::new("curl")
-            .args(["-fsSL", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "20", "--retry", "2", "--", &url])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("curl nu poate fi pornit")?,
-    );
-    let mut gzip = Kill(
-        Command::new("gzip")
-            .arg("-dc")
-            .stdin(curl.0.stdout.take().context("curl fără ieșire")?)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("gzip nu poate fi pornit")?,
-    );
-    let mut reader = BufReader::with_capacity(1 << 18, gzip.0.stdout.take().context("gzip fără ieșire")?);
+    let mut reader = BufReader::with_capacity(1 << 18, MultiGzDecoder::new(download(url, stop)));
     let (mut line, mut n) = (String::new(), 0u64);
-    while reader.read_line(&mut line)? > 0 {
+    while reader.read_line(&mut line).with_context(|| format!("Fișierul title.{file} de la IMDb nu a putut fi descărcat"))? > 0 {
         n += 1;
         if n % 4096 == 0 && stop() {
             bail!("Oprit");
@@ -62,7 +108,6 @@ fn scan(base: &str, file: &str, stop: fn() -> bool, mut row: impl FnMut(&[&str])
         }
         line.clear();
     }
-    ensure!(curl.0.wait()?.success() && gzip.0.wait()?.success(), "Fișierul title.{file} de la IMDb nu a putut fi descărcat");
     ensure!(n > 1, "Fișierul title.{file} de la IMDb este gol");
     Ok(())
 }
@@ -224,9 +269,9 @@ mod tests {
 
     fn gz(dir: &std::path::Path, file: &str, rows: &[&str]) {
         let out = std::fs::File::create(dir.join(format!("title.{file}.tsv.gz"))).unwrap();
-        let mut p = Command::new("gzip").arg("-c").stdin(Stdio::piped()).stdout(out).spawn().unwrap();
-        p.stdin.take().unwrap().write_all(format!("antet\n{}\n", rows.join("\n")).as_bytes()).unwrap();
-        assert!(p.wait().unwrap().success());
+        let mut out = flate2::write::GzEncoder::new(out, flate2::Compression::fast());
+        out.write_all(format!("antet\n{}\n", rows.join("\n")).as_bytes()).unwrap();
+        out.finish().unwrap();
     }
 
     #[test]

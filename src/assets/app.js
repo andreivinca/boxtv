@@ -233,16 +233,6 @@ if (add) {
   });
 }
 
-document.addEventListener('click', async event => {
-  const button = event.target.closest('[data-copy]');
-  if (!button) return;
-  const code = button.parentElement.querySelector('code');
-  getSelection().selectAllChildren(code);
-  // Fără HTTPS, navigator.clipboard lipsește.
-  const done = await navigator.clipboard?.writeText(code.textContent).then(() => true, () => false) || document.execCommand('copy');
-  toast(done ? 'Comanda a fost copiată' : 'Comanda e selectată. Copiaz-o cu Ctrl+C.');
-});
-
 const setup = $('#setup');
 if (setup) setup.addEventListener('submit', async event => {
   event.preventDefault();
