@@ -105,7 +105,7 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 | `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
 | `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
 | `tests/setup.sh debian`, `tests/setup.sh arch` | Instalarea de la zero într-un container curat, cu comanda afișată în pagină. |
-| `git tag v0.0.2 && git push origin v0.0.2` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
+| `git tag v0.0.3 && git push origin v0.0.3` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
 | `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |
 | `deploy/dlna-library.sh on` | Pe TV rămâne doar biblioteca pregătită. De rulat după verificarea pe Philips; `off` revine. |
 | `deploy/rollback.sh` | Oprește BoxTV și reactivează automatizarea veche. |
