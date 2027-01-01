@@ -102,7 +102,8 @@ for l in $B/out/licente/*/; do grep -q "^$(basename "$l") " $here/sources.txt ||
 cp $B/sources/cacert-*.pem $B/out/programe/certificate.pem
 cd $B/out/programe
 for p in ffmpeg ffprobe transmission-daemon; do
-  if readelf -l $p | grep -q INTERP; then echo "EȘEC: $p nu e static"; exit 1; fi
+  if [[ $(readelf -l $p) == *INTERP* ]]; then echo "EȘEC: $p nu e static"; exit 1; fi
 done
-./ffmpeg -v quiet -h encoder=libx265 | grep -q yuv420p10le || { echo "EȘEC: libx265 fără 10 biți ar strica HDR"; exit 1; }
+# Fără `| grep -q`: cu pipefail, conducta închisă devreme ar da uneori eroare.
+[[ $(./ffmpeg -v quiet -h encoder=libx265) == *yuv420p10le* ]] || { echo "EȘEC: libx265 fără 10 biți ar strica HDR"; exit 1; }
 ls -lh
