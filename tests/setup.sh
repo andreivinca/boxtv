@@ -6,7 +6,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} != --inside ]]; then
   archive=$(realpath "target/pachet/boxtv-linux-$(uname -m).tar.gz") jobs=()
-  [[ $# -gt 0 ]] || set -- debian arch fedora alpine
+  if [[ $# -eq 0 ]]; then
+    set -- debian fedora alpine
+    # Arch nu are imagine oficială pentru ARM.
+    if [[ $(uname -m) == x86_64 ]]; then set -- "$@" arch; else echo "sărit: arch, fără imagine pentru $(uname -m)"; fi
+  fi
   mkdir -p target/setup
   for which in "$@"; do
     # Doar uneltele testului; nimic din ce folosește BoxTV.

@@ -22,6 +22,8 @@ jobs:
 
   build:
     strategy:
+      # O arhitectură care pică nu o oprește pe cealaltă.
+      fail-fast: false
       matrix:
         include:
           - { arch: x86_64, runner: ubuntu-24.04 }

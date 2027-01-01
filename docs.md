@@ -103,7 +103,7 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 | `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
 | `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission pornit de BoxTV, serverul DLNA inclus, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
 | `deploy/package.sh` | Face arhiva completă, `target/pachet/boxtv-linux-*.tar.gz`. Programele incluse se compilează static din `programs/sources.txt`; cele neschimbate nu se refac. |
-| `tests/setup.sh` | Instalarea arhivei de la zero, în containere curate cu Debian, Arch, Fedora și Alpine, în paralel. |
+| `tests/setup.sh` | Instalarea arhivei de la zero, în containere curate cu Debian, Arch, Fedora și Alpine, în paralel. Pe ARM fără Arch, care nu are imagine oficială. |
 | `git tag v0.0.4 && git push origin v0.0.4` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
 | `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |
 | `cargo test`, `tests/e2e.sh` | Testele unitare și testul de acceptanță, pe containere izolate. |
