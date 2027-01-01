@@ -25,6 +25,8 @@ pub struct Config {
     pub dlna_listen: String,
     /// Numele văzut pe televizor.
     pub dlna_name: String,
+    /// Descrierile UPnP ale televizoarelor, pentru rețelele în care căutarea nu merge; gol înseamnă că le căutăm.
+    pub players: String,
     pub listen: String,
     pub margin: i64,
     /// De unde luăm fișierele IMDb; gol înseamnă fără note.
@@ -54,6 +56,7 @@ impl Config {
 
     fn common(mut self) -> Result<Self> {
         self.margin = var("BOXTV_MARGIN_GIB", "20").parse::<i64>().context("BOXTV_MARGIN_GIB invalid")? * GIB;
+        self.players = var("BOXTV_PLAYERS", "");
         self.dlna_name = var("BOXTV_NAME", &self.dlna_name);
         self.dlna_listen = var("BOXTV_DLNA_LISTEN", &self.dlna_listen);
         self.imdb_url = var("BOXTV_IMDB", &self.imdb_url);
@@ -87,6 +90,7 @@ impl Config {
             rpc_root: "/downloads".into(),
             dlna_listen: format!("0.0.0.0:{DLNA_PORT}"),
             dlna_name: "BoxTV".into(),
+            players: String::new(),
             listen: "127.0.0.1:8790".into(),
             margin: 20 * GIB,
             imdb_url: "https://datasets.imdbws.com".into(),

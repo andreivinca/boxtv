@@ -8,6 +8,7 @@ mod library;
 mod managed;
 mod media;
 mod names;
+mod players;
 mod setup;
 mod ssdp;
 mod stills;
@@ -24,14 +25,17 @@ pub struct App {
     auth: std::sync::Arc<auth::Auth>,
     transmission: transmission::Transmission,
     dlna: std::sync::Arc<dlna::Dlna>,
+    players: std::sync::Arc<players::Players>,
 }
 
 impl App {
     fn new(cfg: config::Config) -> Result<Self> {
         let db = db::Db::open(&cfg.db)?;
+        let dlna = std::sync::Arc::new(dlna::Dlna::new(&cfg, &db)?);
         Ok(Self {
+            players: std::sync::Arc::new(players::Players::new(&db, &dlna, &cfg.players)),
             auth: std::sync::Arc::new(auth::Auth::new(db.clone())?),
-            dlna: std::sync::Arc::new(dlna::Dlna::new(&cfg, &db)?),
+            dlna,
             db,
             transmission: transmission::Transmission::new(&cfg.rpc_url),
             cfg,

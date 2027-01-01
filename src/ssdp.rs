@@ -36,6 +36,40 @@ fn facing(networks: &[(Ipv4Addr, Ipv4Addr)], peer: Ipv4Addr) -> Option<Ipv4Addr>
     networks.iter().find(|(ip, mask)| ip.to_bits() & mask.to_bits() == peer.to_bits() & mask.to_bits()).map(|n| n.0)
 }
 
+pub fn address_for(peer: Ipv4Addr) -> Option<Ipv4Addr> {
+    facing(&networks(), peer)
+}
+
+/// Întreabă rețeaua cine e de felul `kind`; întoarce adresa fiecăruia și cea a descrierii lui.
+pub fn search(kind: &str, wait: Duration) -> Result<Vec<(Ipv4Addr, String)>> {
+    let nets = networks();
+    let socket: UdpSocket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?.into();
+    socket.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let ask = format!("M-SEARCH * HTTP/1.1\r\nHOST: {GROUP}:{PORT}\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {kind}\r\n\r\n");
+    let (start, mut asked) = (Instant::now(), 0);
+    let mut found: Vec<(Ipv4Addr, String)> = vec![];
+    let mut buffer = [0; 2048];
+    while start.elapsed() < wait {
+        // UDP poate pierde pachete, deci întrebăm de două ori.
+        if asked < 2 && start.elapsed() >= Duration::from_millis(700) * asked {
+            asked += 1;
+            for (ip, _) in &nets {
+                // O rețea fără multicast nu le oprește pe celelalte.
+                let _ = socket2::SockRef::from(&socket).set_multicast_if_v4(ip).and_then(|()| socket.send_to(ask.as_bytes(), (GROUP, PORT)));
+            }
+        }
+        let Ok((size, SocketAddr::V4(from))) = socket.recv_from(&mut buffer) else { continue };
+        let reply = String::from_utf8_lossy(&buffer[..size]);
+        let location = reply.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case("location")).map(|(_, v)| v.trim().to_string());
+        // Descrierea trebuie să fie chiar pe aparatul care a răspuns.
+        let Some(url) = location.filter(|u| u.strip_prefix("http://").and_then(|r| r.split(['/', ':']).next()) == Some(&from.ip().to_string())) else { continue };
+        if facing(&nets, *from.ip()).is_some() && !found.iter().any(|f| f.1 == url) && found.len() < 32 {
+            found.push((*from.ip(), url));
+        }
+    }
+    Ok(found)
+}
+
 /// Filmele se dau doar în casă: nici prin VPN, nici din internet.
 pub fn is_local(peer: IpAddr) -> bool {
     match peer.to_canonical() {

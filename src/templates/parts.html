@@ -44,7 +44,8 @@
 {% macro card(r) %}
 {% set ready = r.status == "ready" %}
 <li class="card" data-key="{{ r.id }}">
-  <div class="still{% if not ready %} busy{% endif %}">{% if r.still %}<img src="{{ r.still }}" alt="">{% else %}<img class="generic" src="/static/waiting.jpg" alt="">{% endif %}{% if not ready %}{{ state(r) }}{% elif r.sub_list %}
+  <div class="still{% if not ready %} busy{% endif %}">{% if r.still %}<img src="{{ r.still }}" alt="">{% else %}<img class="generic" src="/static/waiting.jpg" alt="">{% endif %}{% if not ready %}{{ state(r) }}{% else %}
+    <button class="start" type="button" data-play="{{ r.id }}" aria-label="Redă {{ r.label }}"><svg viewBox="0 0 24 24"><path d="M8 5.500v13l11-6.500z"/></svg></button>{% endif %}{% if ready and r.sub_list %}
     <button class="subs" type="button" aria-label="Subtitrări pentru {{ r.label }}" aria-describedby="tip"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 11h4M14 11h3M7 15h7M17 15h.01"/></svg></button>
     <template><h3>{% if r.sub_count > 1 %}{{ r.sub_count }} subtitrări{% else %}Subtitrare{% endif %}</h3><ul>{% for name, detail in r.sub_list %}<li>{{ name }}{% if detail %} <small>{{ detail }}</small>{% endif %}{% if loop.first and r.sub_list|length > 1 %} <small class="default">implicită</small>{% endif %}</li>{% endfor %}</ul></template>{% endif %}</div>
   <div class="caption">

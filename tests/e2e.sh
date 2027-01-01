@@ -5,10 +5,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build -q --release
 bin=$PWD/target/release/boxtv root=$PWD/target/e2e
-web='' worker=''
+web='' worker='' player=''
 cleanup() {
   [[ -n $web ]] && kill "$web" 2>/dev/null || true
   [[ -n $worker ]] && kill "$worker" 2>/dev/null || true
+  [[ -n $player ]] && kill "$player" 2>/dev/null || true
   wait || true
   docker rm -f boxtv-e2e-transmission >/dev/null 2>&1 || true
 }
@@ -18,7 +19,8 @@ media=$root/media; d=$media/downloads
 mkdir -p "$d" "$media"/{TV,work,config} "$root"/{src/Show.S01.1080p,bin}
 
 export BOXTV_MEDIA=$media BOXTV_DB=$root/state/boxtv.db BOXTV_LEGACY_UNITS='' BOXTV_LISTEN=127.0.0.1:18790 \
-  BOXTV_RPC=http://127.0.0.1:19091/transmission/rpc BOXTV_DLNA_LISTEN=127.0.0.1:18200 BOXTV_IMDB=file://$root/imdb
+  BOXTV_RPC=http://127.0.0.1:19091/transmission/rpc BOXTV_DLNA_LISTEN=127.0.0.1:18200 BOXTV_IMDB=file://$root/imdb \
+  BOXTV_PLAYERS=http://127.0.0.1:18300/desc.xml
 ui=http://127.0.0.1:18790 tv=http://127.0.0.1:18200
 say() { printf '\n== %s\n' "$*"; }
 fail() { echo "EȘEC: $*"; tail -n 15 "$root"/*.log; sql "SELECT rel_path,state,note FROM media"; files | jq -c ".arguments.torrents[]|[.status,.fileStats]"; exit 1; }
@@ -147,6 +149,30 @@ api -F original=keep -F lang=none -F "file=@$media/config/Some.Movie.2020.1080p.
 rpc "$(files | jq -c '{method:"torrent-verify"}')" >/dev/null
 until_ok "filmul e gata pe TV" state Some.Movie ready
 check "publicat prin legătură, fără copie" test "$d/Some.Movie.2020.1080p.mp4" -ef "$media/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
+
+say "Redare pe televizor și în browser"
+# Un televizor fals; cu BOXTV_PLAYERS nu se caută în rețea, deci cele adevărate nu sunt atinse.
+tests/tv.py 18300 Sufragerie & player=$!
+until_ok "televizorul fals răspunde" curl -fsS http://127.0.0.1:18300/desc.xml
+film=$(mid Some.Movie) e1=$(mid E01)
+on_tv() { [[ $(api "$ui/api/players" | jq -r '.[0] | "\(.name) \(.online) \(.state) \(.title)"') == "Sufragerie $1" ]]; }
+check "căutarea găsește televizorul" jq -e 'length==1 and .[0].online' <<<"$(api -d '' "$ui/api/players/search")"
+api -d "media=$film" "$ui/api/players/fals-18300/play"; echo
+until_ok "filmul merge pe televizor" on_tv "true play Some Movie (2020)"
+check "televizorul a primit filmul, pe bucăți" jq -e '.[1].code==206 and .[1].bytes==65536 and .[1].type=="video/mp4"' <<<"$(curl -fsS http://127.0.0.1:18300/log)"
+api -d '' "$ui/api/players/fals-18300/pause"; echo
+until_ok "pauză" on_tv "true pause Some Movie (2020)"
+api -d '' "$ui/api/players/fals-18300/play"; echo
+until_ok "continuă" on_tv "true play Some Movie (2020)"
+api -d '' "$ui/api/players/fals-18300/stop"; echo
+until_ok "stop" on_tv "true  "
+kill "$player"; wait "$player" || true; player=''
+until_ok "televizorul stins rămâne în listă" on_tv "false  "
+check "comanda către un televizor necunoscut e refuzată" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-BoxTV: 1' -d '' "$ui/api/players/altul/stop")" -ge 400
+check "pagina de redare, cu subtitrări" grep -q "<track" <<<"$(curl -fsS "$ui/reda/$e1")"
+check "subtitrarea pentru browser" grep -q Hello <<<"$(curl -fsS "$ui/reda/$e1/subtitrare/0")$(curl -fsS "$ui/reda/$e1/subtitrare/1")"
+check "browserul poate sări în film" test "$(curl -s -o /dev/null -w '%{http_code}%{size_download}' -H 'Range: bytes=1000-1999' "$ui/reda/$film/video")" = 2061000
+check "film inexistent" test "$(curl -s -o /dev/null -w '%{http_code}' "$ui/reda/9999")" = 404
 
 for p in / /adauga /setari /setari/televizoare /setari/televizoare/nou /setari/securitate "/torrent/$hash"; do check "pagina $p" curl -fsS "$ui$p"; done
 check "torrentul descărcat nu mai apare pe Acasă" test "$(curl -fsS "$ui/" | grep -c "class=\"download\"")" = 0

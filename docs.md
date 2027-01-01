@@ -20,12 +20,14 @@ BoxTV va fi interfața web prin care adăugăm un film sau un sezon de pe laptop
 | `~/boxtv/work` | Conversiile în lucru. |
 | `~/boxtv/config` | Setările Transmission. |
 | Serverul DLNA din `boxtv worker` (`src/dlna.rs`, `src/ssdp.rs`) | Publică fișierele în rețeaua locală sub numele `BoxTV`, pe portul TCP 8792 (`BOXTV_DLNA_LISTEN`; numele se schimbă cu `BOXTV_NAME`) și UDP 1900. Răspunsurile le urmează pe cele ale ReadyMedia, pe care l-a înlocuit. Confirmat pe Philips la 1 ianuarie 2027. Pe televizor apare doar biblioteca pregătită, `~/boxtv/TV`, direct cu Filme și Seriale. |
+| Comenzile pentru televizoare (`src/players.rs`) | Interfața caută televizoarele din rețea (DLNA MediaRenderer) și le trimite redare, pauză și stop prin AVTransport. Cele găsite rămân în listă și când sunt stinse. `BOXTV_PLAYERS` (adrese de descriere, separate prin spațiu) înlocuiește căutarea; testele îl folosesc cu televizorul fals `tests/tv.py`. |
 
 Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză. Primul episod complet a fost publicat și verificat prin DLNA. Compatibilitatea altor formate trebuie testată separat.
 
 ## Prima versiune utilizabilă
 
 - **Acasă** afișează câte un card pe film sau serial, gata sau în lucru, iar deasupra, doar când există, descărcările active. Titlurile în lucru stau lângă cele gata, cu imaginea alb-negru, starea și procentul; imaginea se colorează când titlul e gata pe TV. Spațiul liber e mereu în antet. Pe telefon, acțiunile principale trebuie să fie accesibile fără derulare orizontală.
+- **Redarea**: butonul de pe fiecare film sau episod gata întreabă pe ce televizor sau „În browser”. Panoul din dreapta jos arată televizoarele pornite, ce redau și comenzile. Filmele pornite cu telecomanda apar ca „Pornit din meniul televizorului”, fără comenzi, dacă televizorul nu le raportează. În browser filmul merge neconvertit: dacă browserul nu știe formatul (de exemplu Dolby Vision profil 5), pagina o spune și oferă televizorul sau VLC.
 - **Notele IMDb** (film, serial, episod) se încarcă o dată, când apare titlul, și se actualizează doar din „⋯”. Vin din fișierele publice IMDb (`BOXTV_IMDB`; gol = fără note), iar căutarea se face local, deci titlurile nu sunt trimise nicăieri. Nota apare și în titlul de pe televizor („Silo S01E02 - Holstons Pick · IMDb 8,1”), printr-un fișier `.nfo` de lângă film; cât televizorul redă ceva, schimbarea titlurilor așteaptă, ca să nu întrerupă redarea.
 - Cardurile gata arată durata și o iconiță cu lista subtitrărilor din fișier.
 - **Adaugă** acceptă magnet și fișier local. Afișează confirmarea de la Transmission, duplicatele sau eroarea concretă. Formularul păstrează datele dacă trimiterea eșuează.

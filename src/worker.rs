@@ -581,8 +581,14 @@ pub fn run(app: &App) -> Result<()> {
         scope.spawn(|| ratings_loop(app));
         scope.spawn(|| app.dlna.run());
         let mut checked: Option<Instant> = None;
+        let mut watching = None;
         while !stopping() {
             report("transmission", sync(app), "");
+            // Interfața rulează uneori în alt proces, deci află de aici cine ce urmărește.
+            let seen = serde_json::to_string(&app.dlna.watching()).unwrap_or_default();
+            if watching.as_ref() != Some(&seen) && app.db.set_status("watching", &seen).is_ok() {
+                watching = Some(seen);
+            }
             // Cât un titlu se publică verificăm la fiecare pas; altfel e suficient un control rar.
             let busy = app.db.count("indexing").unwrap_or(0) > 0;
             if busy || checked.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<title>{{ title }} · BoxTV</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?{{ asset }}">
+<script src="/static/app.js?{{ asset }}" defer></script>
+</head>
+<body class="player">
+<video controls autoplay playsinline data-kind="{{ kind }}" data-src="/reda/{{ id }}/video?{{ size }}"{% if next %} data-next="/reda/{{ next.id }}"{% endif %}>
+  {% for t in tracks %}<track kind="subtitles" src="/reda/{{ id }}/subtitrare/{{ t.number }}?{{ size }}" srclang="{{ t.lang }}" label="{{ t.label }}"{% if loop.first %} default{% endif %}>
+  {% endfor %}
+</video>
+<div class="top">
+  <a href="{{ back }}" aria-label="Înapoi"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg></a>
+  <h1>{{ title }}{% if detail %} <span>{{ detail }}</span>{% endif %}</h1>
+  {% if next %}<a class="next" href="/reda/{{ next.id }}" title="{{ next.title }}">Episodul următor<svg viewBox="0 0 24 24"><path d="m6 6 8 6-8 6zM18 6v12"/></svg></a>{% endif %}
+</div>
+<div class="cannot" role="alert" hidden>
+  <h2>Browserul ăsta nu poate reda filmul</h2>
+  <p>{% if dolby_vision %}Filmul e în Dolby Vision fără variantă HDR10. Îl redau corect televizorul sau Safari, pe un aparat Apple cu Dolby Vision.{% else %}Lipsește suportul pentru formatul lui video sau audio. Încearcă alt browser sau redă-l pe televizor.{% endif %}</p>
+  <div class="actions"><button class="primary" type="button" data-play="{{ id }}" data-only="tv">Redă pe televizor</button><a class="button plain" href="/reda/{{ id }}/film.m3u">Deschide în VLC</a><button type="button" id="anyway">Încearcă oricum</button></div>
+</div>
+<div id="choose" role="dialog" aria-label="Unde redăm" hidden></div>
+<div id="tip" role="tooltip" hidden></div>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

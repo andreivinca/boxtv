@@ -71,6 +71,8 @@ pub struct Dlna {
     version: Mutex<(u64, u32)>,
     subscriptions: Mutex<Vec<Subscription>>,
     error: Mutex<String>,
+    /// Cine ce film cere acum: fișierul, câte conexiuni și când s-a închis ultima.
+    watching: Mutex<HashMap<IpAddr, (String, usize, Instant)>>,
 }
 
 fn escape(text: &str) -> String {
@@ -110,13 +112,48 @@ impl Dlna {
         let start = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_secs() as u32);
         Ok(Self {
             db: db.clone(), library: cfg.library.clone(), listen: cfg.dlna_listen.clone(), name: cfg.dlna_name.clone(), uuid: format!("uuid:{}", db.dlna_id()?),
-            details: Mutex::default(), version: Mutex::new((0, start)), subscriptions: Mutex::default(), error: Mutex::default(),
+            details: Mutex::default(), version: Mutex::new((0, start)), subscriptions: Mutex::default(), error: Mutex::default(), watching: Mutex::default(),
         })
     }
 
     /// Gol cât timp serverul merge.
     pub fn error(&self) -> String {
         self.error.lock().unwrap().clone()
+    }
+
+    pub fn port(&self) -> &str {
+        self.listen.rsplit(':').next().unwrap_or_default()
+    }
+
+    /// Adresa și descrierea unui film, pentru un televizor căruia îi spunem noi ce să redea.
+    pub fn cast(&self, media: i64, base: &str) -> Result<(String, String)> {
+        let id = format!("m{media}");
+        let all = self.entries()?;
+        let entry = all.iter().find(|e| e.id == id).context("Filmul nu e în biblioteca pentru televizor")?;
+        let Kind::Film { path, size, modified } = &entry.kind else { unreachable!("id-ul unui film") };
+        if self.details(path, *size, *modified).is_none() {
+            let details = media::probe(path)?.details();
+            self.details.lock().unwrap().insert(path.clone(), (*size, *modified, details));
+        }
+        let ext = path.extension().unwrap_or_default().to_string_lossy();
+        Ok((format!("{base}/MediaItems/{id}.{ext}"), self.didl(&[entry], base)))
+    }
+
+    /// Filmele cerute acum, după adresa televizorului. Între două bucăți pot trece câteva secunde.
+    pub fn watching(&self) -> std::collections::BTreeMap<IpAddr, String> {
+        let mut all = self.watching.lock().unwrap();
+        all.retain(|_, (_, open, closed)| *open > 0 || closed.elapsed() < Duration::from_secs(15));
+        all.iter().map(|(ip, (file, ..))| (*ip, file.clone())).collect()
+    }
+
+    fn watch(&self, ip: IpAddr, file: &str, open: bool) {
+        let mut all = self.watching.lock().unwrap();
+        let w = all.entry(ip).or_insert_with(|| (String::new(), 0, Instant::now()));
+        if open {
+            (w.0, w.1) = (file.into(), w.1 + 1);
+        } else {
+            (w.1, w.2) = (w.1.saturating_sub(1), Instant::now());
+        }
     }
 
     // --- Catalogul ----------------------------------------------------------------
@@ -406,10 +443,17 @@ impl Dlna {
                     continue;
                 }
                 tokio::spawn(async move {
+                    // Conexiunea duce un singur răspuns, deci ține cât se citește filmul.
+                    let (owner, watched) = (me.clone(), Arc::new(Mutex::new(false)));
+                    let mark = watched.clone();
                     let service = hyper::service::service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
-                        let me = me.clone();
+                        let (me, mark) = (me.clone(), mark.clone());
                         async move {
-                            let mut response = me.answer(request.map(Body::new), local, peer).await;
+                            let film = request.uri().path().strip_prefix("/MediaItems/").filter(|_| request.method() == Method::GET && !peer.ip().is_loopback()).map(String::from);
+                            let mut response = me.clone().answer(request.map(Body::new), local, peer).await;
+                            if let Some(film) = film.filter(|_| response.status().is_success()) && !std::mem::replace(&mut *mark.lock().unwrap(), true) {
+                                me.watch(peer.ip(), &film, true);
+                            }
                             let headers = response.headers_mut();
                             headers.insert("server", HeaderValue::from_static(SERVER));
                             headers.insert("ext", HeaderValue::from_static(""));
@@ -424,6 +468,9 @@ impl Dlna {
                         .title_case_headers(true)
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
+                    if *watched.lock().unwrap() {
+                        owner.watch(peer.ip(), "", false);
+                    }
                     drop(place);
                 });
             }
@@ -445,7 +492,7 @@ impl Dlna {
     /// Verifică exact ce face televizorul: găsește titlul și cere începutul fișierului.
     pub fn serves(&self, id: i64) -> Result<()> {
         ensure!(self.error().is_empty(), "{}", self.error());
-        let port = self.listen.rsplit(':').next().unwrap_or_default();
+        let port = self.port();
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).proxy(None).build().into();
         let mut reply = agent.get(format!("http://127.0.0.1:{port}/MediaItems/m{id}.mp4")).header("Range", "bytes=0-1023").call()?;
         let begin = reply.body_mut().with_config().limit(4096).read_to_vec()?;

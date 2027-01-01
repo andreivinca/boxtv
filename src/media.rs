@@ -230,6 +230,62 @@ pub enum Color {
     DolbyVision,
 }
 
+/// O subtitrare text din copia TV: a câta e, codul limbii și numele afișat.
+#[derive(Debug, Clone, Serialize)]
+pub struct Track {
+    pub number: usize,
+    pub lang: String,
+    pub label: String,
+}
+
+impl Info {
+    /// Tipul pe care îl întrebăm browserul dacă îl poate reda; gol dacă niciunul nu poate.
+    pub fn browser_type(&self) -> String {
+        let Some(v) = self.of("video").find(|s| !s.flag("attached_pic")) else { return String::new() };
+        let ten = v.pix_fmt.contains("10");
+        let video = match v.codec_name.as_str() {
+            _ if v.needs_dolby_vision() => "dvh1.05.06",
+            "h264" => "avc1.640033",
+            "hevc" if ten => "hvc1.2.4.L153.B0",
+            "hevc" => "hvc1.1.6.L153.B0",
+            "av1" if ten => "av01.0.12M.10",
+            "av1" => "av01.0.12M.08",
+            "vp9" if ten => "vp09.02.51.10",
+            "vp9" => "vp09.00.51.08",
+            _ => return String::new(),
+        };
+        let audio = match self.of("audio").next().map(|a| a.codec_name.as_str()) {
+            None => "",
+            Some("aac") => ", mp4a.40.2",
+            Some("mp3") => ", mp4a.6B",
+            Some("ac3") => ", ac-3",
+            Some("eac3") => ", ec-3",
+            Some(_) => return String::new(),
+        };
+        format!("video/mp4; codecs=\"{video}{audio}\"")
+    }
+
+    pub fn tracks(&self) -> Vec<Track> {
+        self.of("subtitle").enumerate().filter(|(_, s)| s.text()).map(|(number, s)| {
+            let (lang, title) = (s.lang(), ["title", "name"].iter().find_map(|k| s.tags.get(*k)).map_or("", |t| t.trim()));
+            let (name, detail) = (language_name(&lang), variant(title));
+            let label = if detail.is_empty() || detail.eq_ignore_ascii_case(&name) { name } else { format!("{name} ({detail})") };
+            Track { number, lang, label }
+        }).collect()
+    }
+}
+
+/// Subtitrarea cu numărul dat, în formatul cerut de browser.
+pub fn web_subtitle(path: &Path, number: usize) -> Result<Vec<u8>> {
+    let done = managed::command("ffmpeg")?
+        .args(["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i"])
+        .arg(path)
+        .args(["-map", &format!("0:s:{number}"), "-f", "webvtt", "pipe:1"])
+        .output()?;
+    ensure!(done.status.success() && done.stdout.starts_with(b"WEBVTT"), "Subtitrarea nu poate fi citită");
+    Ok(done.stdout)
+}
+
 /// Ce îi spunem televizorului despre un film.
 #[derive(Debug, Clone, Default)]
 pub struct Details {

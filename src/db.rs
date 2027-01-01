@@ -344,6 +344,15 @@ impl Db {
         Ok(())
     }
 
+    pub fn option(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.connect()?.query_row("SELECT value FROM options WHERE key=?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_option(&self, key: &str, value: &str) -> Result<()> {
+        self.run("INSERT OR REPLACE INTO options VALUES(?1,?2)", [key, value])?;
+        Ok(())
+    }
+
     pub fn random_id(&self) -> Result<String> {
         let hex: String = self.connect()?.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
         Ok(format!("{}-{}-4{}-a{}-{}", &hex[..8], &hex[8..12], &hex[13..16], &hex[17..20], &hex[20..]))

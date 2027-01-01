@@ -21,6 +21,8 @@ Nu apare pe televizor? Permite în firewall porturile TCP 8790 și 8792 și UDP 
 
 ## Televizorul tău
 
+Butonul de redare de pe fiecare film te întreabă pe ce televizor din rețea să pornească sau dacă îl vrei în browser, cu subtitrări. Cât se redă pe televizor, pui pauză sau oprești din panoul din dreapta jos.
+
 Din rotița din dreapta sus alegi televizorul pentru care se pregătesc filmele. Ai trei profiluri de pornire (Philips 4K, singurul testat pe televizorul real, un 4K obișnuit și un Full HD) și poți adăuga altele: bifezi formatele redate, iar pentru rest scrii sau alegi comanda FFmpeg de conversie. Comenzile sunt încercate la salvare. Tot acolo adaugi profiluri cu avatar, schimbi parolele și alegi dacă originalele se șterg după conversie.
 
 Scris în Rust; din surse se instalează cu `cargo install --git https://github.com/andreivinca/boxtv`, iar atunci FFmpeg și Transmission trebuie să fie în sistem. Conversia pe placa video (NVIDIA, Intel, AMD) folosește tot FFmpeg-ul din sistem. Detalii în [docs.md](docs.md).

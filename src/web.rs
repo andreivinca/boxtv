@@ -22,6 +22,9 @@ use crate::config::WARN_FREE;
 use crate::db::{Media, Person, now};
 use crate::transmission::{DOWNLOADING, STOPPED, Torrent};
 use crate::worker::{JobDir, play_order};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
 use crate::{App, auth, library, media, names, stills, tv};
 
 const MAX_TORRENT: usize = 10 << 20;
@@ -128,7 +131,7 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
     macro_rules! add {
         ($($name:literal),*) => { $(env.add_template($name, include_str!(concat!("templates/", $name))).unwrap();)* };
     }
-    add!("avatar.html", "base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html", "login.html",
+    add!("avatar.html", "base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html", "login.html", "play.html",
         "settings.html", "settings_general.html", "settings_tvs.html", "settings_tv.html", "settings_security.html", "settings_profile.html");
     env.add_filter("size", size);
     env.add_filter("eta", eta);
@@ -709,6 +712,78 @@ pub async fn guard(request: Request, next: Next) -> Response {
     response
 }
 
+// --- Redarea ----------------------------------------------------------------------
+
+/// Copia gata de redat; calea vine din bază, nu din adresă.
+fn film(app: &App, id: i64) -> Reply<(Media, std::path::PathBuf)> {
+    let m = app.db.get(id)?.filter(|m| m.state == "ready").ok_or_else(|| missing("Filmul nu e gata de redat"))?;
+    let path = library::resolve(&app.cfg, m.target.as_deref().unwrap_or_default())?;
+    if path.is_file() { Ok((m, path)) } else { Err(missing("Filmul nu mai e pe disc")) }
+}
+
+/// Playerul din browser, pe tot ecranul.
+fn play_page(app: &App, id: i64) -> Reply<Html<String>> {
+    let (m, path) = film(app, id)?;
+    let info = media::probe(&path)?;
+    let next = app.db.list(
+        "WHERE kind='serial' AND title=?1 AND state='ready' AND (season,episode)>(?2,?3) ORDER BY season,episode LIMIT 1",
+        params![m.title, m.season, m.episode],
+    )?.pop().filter(|_| m.kind == "serial");
+    let back = if m.kind == "serial" { format!("/serial/{}", encode(&m.title)) } else { "/".into() };
+    bare_page("play.html", context! {
+        id, back, title => names::label(&m), detail => m.ep_title, size => m.target_size, kind => info.browser_type(), tracks => Serde(info.tracks()),
+        dolby_vision => info.picture().is_some_and(|p| p.2 == media::Color::DolbyVision),
+        next => next.map(|n| context! { id => n.id, title => names::label(&n) }),
+    })
+}
+
+fn encode(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+async fn play_video(State(app): State<Shared>, Path(id): Path<i64>, request: Request) -> Reply<Response> {
+    let (_, path) = blocking(move || film(&app, id)).await?;
+    let Ok(response) = ServeFile::new(path).with_buf_chunk_size(256 << 10).oneshot(request).await;
+    let mut response = response.map(axum::body::Body::new);
+    // nginx ar copia altfel filmul pe disc înainte să-l trimită.
+    response.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
+    Ok(response)
+}
+
+async fn play_subtitle(State(app): State<Shared>, Path((id, number)): Path<(i64, usize)>) -> Reply<Response> {
+    let text = blocking(move || Ok(media::web_subtitle(&film(&app, id)?.1, number)?)).await?;
+    Ok(([(header::CONTENT_TYPE, "text/vtt; charset=utf-8"), (header::CACHE_CONTROL, "private, max-age=86400")], text).into_response())
+}
+
+/// Pentru VLC și alte playere din casă: ele iau filmul de la serverul DLNA, care nu cere parolă.
+fn playlist(app: &App, id: i64, host: &str) -> Reply<Response> {
+    let (m, path) = film(app, id)?;
+    let name = host.rsplit_once(':').map_or(host, |h| h.0);
+    let name = if name.parse::<std::net::Ipv4Addr>().is_ok() { name } else { "127.0.0.1" };
+    let ext = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let text = format!("#EXTM3U\n#EXTINF:{},{}\nhttp://{name}:{}/MediaItems/m{id}.{ext}\n", m.duration, names::label(&m).replace(['\n', '\r'], " "), app.dlna.port());
+    Ok(([(header::CONTENT_TYPE, "audio/x-mpegurl"), (header::CONTENT_DISPOSITION, "attachment; filename=\"film.m3u\"")], text).into_response())
+}
+
+fn player_action(app: &App, id: &str, action: &str, f: &Fields) -> Reply<Value> {
+    Ok(match (action, f.get("media")) {
+        ("play", Some(media)) => {
+            let media = media.parse().map_err(|_| bad("Film necunoscut"))?;
+            let (m, _) = film(app, media)?;
+            let name = app.players.start(id, media)?;
+            json!({"message": format!("{} pornește pe {name}", names::label(&m))})
+        }
+        ("forget", _) => {
+            app.players.forget(id)?;
+            json!({})
+        }
+        _ => {
+            app.players.command(id, action)?;
+            json!({})
+        }
+    })
+}
+
 async fn still(State(app): State<Shared>, Path((hash, index)): Path<(String, i64)>) -> Reply<Response> {
     let image = blocking(move || {
         // Calea se construiește din rândul găsit în bază, nu din adresă.
@@ -792,6 +867,19 @@ pub fn router(app: Shared) -> Router {
             blocking(move || torrent(&app, &hash))
         }))
         .route("/still/{hash}/{index}", get(still))
+        .route("/reda/{id}", get(|State(app): State<Shared>, Path(id): Path<i64>| blocking(move || play_page(&app, id))))
+        .route("/reda/{id}/video", get(play_video))
+        .route("/reda/{id}/subtitrare/{number}", get(play_subtitle))
+        .route("/reda/{id}/film.m3u", get(|State(app): State<Shared>, Path(id): Path<i64>, headers: HeaderMap| {
+            blocking(move || playlist(&app, id, headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default()))
+        }))
+        .route("/api/players", get(|State(app): State<Shared>| blocking(move || Ok(Json(app.players.states())))))
+        .route("/api/players/search", post(|State(app): State<Shared>| {
+            blocking(move || { app.players.search()?; Ok(Json(app.players.states())) })
+        }))
+        .route("/api/players/{id}/{action}", post(|State(app): State<Shared>, Path((id, action)): Path<(String, String)>, Form(f): Form<Fields>| {
+            blocking(move || player_action(&app, &id, &action, &f).map(Json))
+        }))
         .route("/api/add", post(upload))
         .route("/api/torrent/{hash}/{action}", post(action))
         .route("/api/media/{id}/{action}", post(title_action))

@@ -36,6 +36,8 @@
 </main>
 <footer>Information courtesy of <a href="https://www.imdb.com" rel="noreferrer">IMDb</a> (https://www.imdb.com). Used with permission.</footer>
 <div id="tip" role="tooltip" hidden></div>
+{% if not setup %}<aside id="players" aria-label="Televizoare" hidden></aside>
+<div id="choose" role="dialog" aria-label="Unde redăm" hidden></div>{% endif %}
 <div id="toast" role="status" aria-live="polite"></div>
 <dialog id="confirm"><form method="dialog">
   <h2></h2><p></p>
