@@ -9,7 +9,7 @@
   <div class="pair">
     <label>Subtitrare implicită <select name="lang">{% for l in LANGUAGES %}<option value="{{ l.code }}">{{ l.name }}</option>{% endfor %}</select></label>
     <label>Începe cu episodul <input name="start" inputmode="numeric" maxlength="3" placeholder="primul"></label>
-    <label class="full">După conversie <select name="original"><option value="delete">Șterge originalul</option><option value="keep">Păstrează originalul</option></select></label>
+    <label class="full">După conversie <select name="original"><option value="delete">Șterge originalul</option><option value="keep" {{ "selected" if not delete_original }}>Păstrează originalul</option></select></label>
   </div>
   <p class="error" role="alert"></p>
   <button class="primary wide-button">Adaugă</button>

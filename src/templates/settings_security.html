@@ -1,0 +1,19 @@
+{% extends "settings.html" %}
+{% block pane %}
+<form class="panel" data-save="/api/settings/password">
+  <h2>{{ "Alege o parolă" if first else "Schimbă parola" }}{% if user %} pentru {{ user }}{% endif %}</h2>
+  {% if user %}<input type="text" name="username" value="{{ user }}" autocomplete="username" hidden>{% endif %}
+  {% if not first %}<label>Parola actuală <input name="current" type="password" required autocomplete="current-password"></label>{% endif %}
+  <label>Parola nouă <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+  <label>Parola nouă, încă o dată <input name="again" type="password" minlength="8" required autocomplete="new-password"></label>
+  <p class="hint">Cel puțin 8 caractere. Aici rămâi conectat; celelalte dispozitive o cer pe cea nouă.</p>
+  <p class="error" role="alert"></p>
+  <button class="primary wide-button">{{ "Salvează" if first else "Schimbă parola" }}</button>
+</form>
+{% if not first %}<form class="panel" data-save="/api/settings/logout">
+  <h2>Acest dispozitiv</h2>
+  <p class="soft">Ești conectat până ieși.</p>
+  <p class="error" role="alert"></p>
+  <div class="actions"><button>Ieși din cont</button></div>
+</form>{% endif %}
+{% endblock %}

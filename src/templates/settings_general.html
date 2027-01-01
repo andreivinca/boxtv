@@ -1,0 +1,7 @@
+{% extends "settings.html" %}
+{% block pane %}
+<div class="panel">
+  <label class="check"><input type="checkbox" data-change="/api/settings/original" {{ "checked" if delete_original }}>
+    <span>Șterge originalul după conversie<small>Abia după ce copia e verificată și apare pe televizor. Se aplică torrentelor noi; la fiecare poți alege altfel.</small></span></label>
+</div>
+{% endblock %}

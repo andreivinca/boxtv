@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::Serialize;
+
+use crate::tv::{self, Profile, Tv};
 
 const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -58,6 +60,22 @@ CREATE TABLE IF NOT EXISTS imdb (
     PRIMARY KEY (kind, title, year, season, episode)
 );
 CREATE TABLE IF NOT EXISTS status (key TEXT PRIMARY KEY, value TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS tvs (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    active INTEGER NOT NULL DEFAULT 0,   -- unul singur, niciodată șters
+    profile TEXT NOT NULL                -- JSON, vezi tv::Profile
+);
+CREATE TABLE IF NOT EXISTS users (
+    name TEXT PRIMARY KEY,               -- gol: parola comună, valabilă cu orice nume
+    password TEXT NOT NULL               -- rezumat, vezi auth.rs
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,              -- rezumatul celui din cookie
+    user TEXT NOT NULL,
+    at INTEGER NOT NULL                  -- ultima folosire, cu precizie de o zi
+);
+CREATE TABLE IF NOT EXISTS options (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ";
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -174,7 +192,107 @@ impl Db {
                 con.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"), [])?;
             }
         }
+        if con.query_row("SELECT count(*) FROM tvs", [], |r| r.get::<_, i64>(0))? == 0 {
+            // Instalările existente au pregătit până acum pentru Philips.
+            let used: bool = con.query_row("SELECT EXISTS (SELECT 1 FROM media) OR EXISTS (SELECT 1 FROM torrents)", [], |r| r.get(0))?;
+            let transaction = con.unchecked_transaction()?;
+            for (i, (name, profile)) in tv::presets().iter().enumerate() {
+                let active = i == usize::from(!used);
+                con.execute("INSERT INTO tvs(name,active,profile) VALUES(?1,?2,?3)", params![name, active, serde_json::to_string(profile)?])?;
+            }
+            transaction.commit()?;
+        }
         Ok(db)
+    }
+
+    pub fn tvs(&self) -> Result<Vec<Tv>> {
+        let con = self.connect()?;
+        let mut query = con.prepare("SELECT id,name,active,profile FROM tvs ORDER BY name COLLATE NOCASE")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?)))?;
+        rows.map(|r| {
+            let (id, name, active, profile) = r?;
+            Ok(Tv { id, name, active, profile: serde_json::from_str(&profile)? })
+        })
+        .collect()
+    }
+
+    /// Televizorul pentru care pregătim acum.
+    pub fn active_tv(&self) -> Result<Tv> {
+        self.tvs()?.into_iter().find(|t| t.active).context("Niciun televizor nu e ales în Setări")
+    }
+
+    /// Fals dacă numele e folosit de alt televizor sau dacă cel modificat nu mai există.
+    pub fn save_tv(&self, id: Option<i64>, name: &str, profile: &Profile) -> Result<bool> {
+        let profile = serde_json::to_string(profile)?;
+        let changed = match id {
+            Some(id) => self.run("UPDATE OR IGNORE tvs SET name=?2, profile=?3 WHERE id=?1", params![id, name, profile])?,
+            None => self.run("INSERT OR IGNORE INTO tvs(name,profile) VALUES(?1,?2)", [name, &profile])?,
+        };
+        Ok(changed == 1)
+    }
+
+    pub fn use_tv(&self, id: i64) -> Result<bool> {
+        Ok(self.run("UPDATE tvs SET active=(id=?1) WHERE EXISTS (SELECT 1 FROM tvs WHERE id=?1)", [id])? > 0)
+    }
+
+    /// Cel folosit acum nu poate fi șters.
+    pub fn delete_tv(&self, id: i64) -> Result<bool> {
+        Ok(self.run("DELETE FROM tvs WHERE id=?1 AND NOT active", [id])? == 1)
+    }
+
+    /// (nume, rezumatul parolei)
+    pub fn users(&self) -> Result<Vec<(String, String)>> {
+        let con = self.connect()?;
+        let mut query = con.prepare("SELECT name,password FROM users")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_password(&self, user: &str, hash: &str) -> Result<()> {
+        self.run("INSERT OR REPLACE INTO users(name,password) VALUES(?1,?2)", [user, hash])?;
+        Ok(())
+    }
+
+    pub fn forget_passwords(&self) -> Result<()> {
+        self.run("DELETE FROM users", [])?;
+        self.run("DELETE FROM sessions", [])?;
+        Ok(())
+    }
+
+    /// (utilizatorul, ultima folosire)
+    pub fn session(&self, token: &str) -> Result<Option<(String, i64)>> {
+        let query = "SELECT user, at FROM sessions WHERE token=?1";
+        Ok(self.connect()?.query_row(query, [token], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    pub fn save_session(&self, token: &str, user: &str) -> Result<()> {
+        self.run("INSERT OR REPLACE INTO sessions(token,user,at) VALUES(?1,?2,?3)", params![token, user, now()])?;
+        Ok(())
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<()> {
+        self.run("DELETE FROM sessions WHERE token=?1", [token])?;
+        Ok(())
+    }
+
+    /// Șterge conectările utilizatorului și pe cele expirate ale tuturor.
+    pub fn delete_sessions(&self, user: &str, expired: i64) -> Result<()> {
+        self.run("DELETE FROM sessions WHERE user=?1 OR at<?2", params![user, expired])?;
+        Ok(())
+    }
+
+    /// Ce facem cu originalele torrentelor noi.
+    pub fn delete_original(&self) -> Result<bool> {
+        let value: Option<String> = self
+            .connect()?
+            .query_row("SELECT value FROM options WHERE key='delete_original'", [], |r| r.get(0))
+            .optional()?;
+        Ok(value.is_none_or(|v| v != "0"))
+    }
+
+    pub fn set_delete_original(&self, delete: bool) -> Result<()> {
+        self.run("INSERT OR REPLACE INTO options VALUES('delete_original',?1)", [if delete { "1" } else { "0" }])?;
+        Ok(())
     }
 
     fn connect(&self) -> Result<Connection> {
@@ -303,7 +421,8 @@ impl Db {
 
     pub fn ensure_torrent(&self, hash: &str, name: &str) -> Result<Settings> {
         self.run(
-            "INSERT INTO torrents(hash,name) VALUES(?1,?2)
+            "INSERT INTO torrents(hash,name,delete_original)
+             VALUES(?1,?2,ifnull((SELECT value FROM options WHERE key='delete_original'),1))
              ON CONFLICT(hash) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",
             [hash, name],
         )?;
@@ -324,5 +443,40 @@ impl Db {
             .connect()?
             .query_row("SELECT value, at FROM status WHERE key=?1", [key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tvs_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let db = Db::open(&path).unwrap();
+        // O instalare nouă nu presupune Dolby Vision.
+        assert!(!db.active_tv().unwrap().profile.dolby_vision && db.tvs().unwrap().len() == 3);
+        let hd = db.tvs().unwrap().into_iter().find(|t| t.profile.height == 1080).unwrap();
+        assert!(!db.save_tv(None, &hd.name, &hd.profile).unwrap());
+        assert!(db.save_tv(None, "Dormitor", &hd.profile).unwrap());
+        assert!(!db.use_tv(99).unwrap() && db.use_tv(hd.id).unwrap() && !db.delete_tv(hd.id).unwrap());
+        assert_eq!(db.tvs().unwrap().iter().filter(|t| t.active).count(), 1);
+        assert_eq!(Db::open(&path).unwrap().active_tv().unwrap().id, hd.id);
+
+        assert!(db.delete_original().unwrap() && db.ensure_torrent("a", "a").unwrap().delete_original);
+        db.set_delete_original(false).unwrap();
+        assert!(!db.ensure_torrent("b", "b").unwrap().delete_original);
+        assert!(db.ensure_torrent("a", "a").unwrap().delete_original);
+    }
+
+    #[test]
+    fn existing_installs_keep_their_tv() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.db");
+        let db = Db::open(&path).unwrap();
+        db.ensure_torrent("a", "a").unwrap();
+        db.run("DROP TABLE tvs", []).unwrap();
+        assert!(Db::open(&path).unwrap().active_tv().unwrap().profile.dolby_vision);
     }
 }

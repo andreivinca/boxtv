@@ -4,11 +4,11 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
 use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Request, State};
-use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use minijinja::value::Serde;
 use minijinja::{Environment, context};
 use regex::Regex;
@@ -16,11 +16,12 @@ use rusqlite::params;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::auth::User;
 use crate::config::WARN_FREE;
 use crate::db::{Media, now};
 use crate::transmission::{DOWNLOADING, STOPPED, Torrent};
-use crate::worker::play_order;
-use crate::{App, library, media, names, stills};
+use crate::worker::{JobDir, play_order};
+use crate::{App, auth, library, media, names, stills, tv};
 
 const MAX_TORRENT: usize = 10 << 20;
 pub type Shared = Arc<App>;
@@ -100,7 +101,8 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
     macro_rules! add {
         ($($name:literal),*) => { $(env.add_template($name, include_str!(concat!("templates/", $name))).unwrap();)* };
     }
-    add!("base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html");
+    add!("base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html", "login.html",
+        "settings.html", "settings_general.html", "settings_tvs.html", "settings_tv.html", "settings_security.html");
     env.add_filter("size", size);
     env.add_filter("eta", eta);
     env.add_filter("rating", |r: f64| format!("{r:.1}").replace('.', ","));
@@ -109,6 +111,11 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
     env.add_filter("percent", |x: f64| (x * 100.0) as i64);
     env.add_filter("width", |x: f64| format!("{:.1}%", x * 100.0));
     env.add_global("LANGUAGES", minijinja::Value::from(Serde(media::LANGUAGES)));
+    env.add_global("VIDEO", minijinja::Value::from(Serde(tv::VIDEO)));
+    env.add_global("AUDIO", minijinja::Value::from(Serde(tv::AUDIO)));
+    env.add_global("SIZES", minijinja::Value::from(Serde(tv::SIZES)));
+    env.add_global("VIDEO_COMMANDS", minijinja::Value::from(Serde(tv::VIDEO_COMMANDS)));
+    env.add_global("AUDIO_COMMANDS", minijinja::Value::from(Serde(tv::AUDIO_COMMANDS)));
     env
 });
 
@@ -247,10 +254,15 @@ fn page(app: &App, name: &str, path: &str, error: &str, data: minijinja::Value) 
 
 /// Pagina „Pregătire” nu are nevoie de bază de date sau de folderul cu filme.
 pub fn setup_page(data: minijinja::Value) -> Reply<Html<String>> {
+    bare_page("setup.html", data)
+}
+
+/// Pagină fără meniu, pentru cine nu a ajuns încă în aplicație.
+pub fn bare_page(name: &str, data: minijinja::Value) -> Reply<Html<String>> {
     let html = TEMPLATES
-        .get_template("setup.html")
+        .get_template(name)
         .and_then(|t| t.render(context! { ..data, ..context! { setup => true, asset => ASSET.as_str() } }));
-    Ok(Html(html.map_err(|e| anyhow::anyhow!("Șablon setup.html: {e:#}"))?))
+    Ok(Html(html.map_err(|e| anyhow::anyhow!("Șablon {name}: {e:#}"))?))
 }
 
 fn live(app: &App) -> (Vec<Torrent>, String) {
@@ -382,6 +394,26 @@ fn series(app: &App, title: &str) -> Reply<Response> {
         })
         .collect();
     page(app, "series.html", "/", &error, context! { title, seasons, imdb => app.db.show_ratings()?.get(title) }).map(IntoResponse::into_response)
+}
+
+fn tvs(app: &App) -> Reply<Html<String>> {
+    let tvs: Vec<_> = app.db.tvs()?.into_iter().map(|t| {
+        let names = |list, codes: &[String]| codes.iter().map(|c| tv::name(list, c)).collect::<Vec<_>>().join(", ");
+        let p = &t.profile;
+        let size = tv::SIZES.iter().find(|s| s.0 == p.height).map_or("", |s| s.2);
+        context! { video => names(tv::VIDEO, &p.video), audio => names(tv::AUDIO, &p.audio), size, t => Serde(&t) }
+    }).collect();
+    page(app, "settings_tvs.html", "/setari/televizoare", "", context! { tvs })
+}
+
+/// Formularul unui televizor; `nou` pornește de la formatele obișnuite.
+fn tv_page(app: &App, id: &str) -> Reply<Html<String>> {
+    let tv = if id == "nou" {
+        tv::Tv { id: 0, name: String::new(), active: false, profile: tv::Profile::default() }
+    } else {
+        app.db.tvs()?.into_iter().find(|t| t.id.to_string() == id).ok_or_else(|| missing("Televizorul nu există"))?
+    };
+    page(app, "settings_tv.html", "/setari/televizoare", "", context! { tv => Serde(tv) })
 }
 
 // --- Acțiuni ----------------------------------------------------------------------
@@ -550,6 +582,53 @@ fn media_action(app: &App, id: i64, action: &str, f: &Fields) -> Reply<Value> {
     Ok(json!({"message": message}))
 }
 
+fn save_tv(app: &App, id: &str, f: &Fields) -> Reply<Value> {
+    let id = match id {
+        "nou" => None,
+        id => Some(id.parse().map_err(|_| missing("Televizorul nu există"))?),
+    };
+    let name: String = field(f, "name").chars().take(60).collect();
+    if name.is_empty() {
+        return Err(bad("Scrie numele televizorului"));
+    }
+    let chosen = |kind: &str, list: &[(&str, &str)]| {
+        list.iter().filter(|c| f.contains_key(&format!("{kind}.{}", c.0))).map(|c| c.0.to_string()).collect()
+    };
+    let profile = tv::Profile {
+        video: chosen("video", tv::VIDEO),
+        height: number(f, "height", 1..=9999)?.unwrap_or(0),
+        hdr: f.contains_key("hdr"),
+        dolby_vision: f.contains_key("dolby_vision"),
+        audio: chosen("audio", tv::AUDIO),
+        channels: number(f, "channels", 1..=9)?.unwrap_or(0),
+        video_command: field(f, "video_command").into(),
+        audio_command: field(f, "audio_command").into(),
+    };
+    let wrong = |e: anyhow::Error| bad(format!("{e:#}"));
+    profile.validate().map_err(wrong)?;
+    {
+        // Două salvări deodată ar folosi același dosar.
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::create_dir_all(&app.cfg.work).context("Nu pot crea dosarul de lucru")?;
+        let dir = JobDir::new(&app.cfg, "proba")?;
+        media::test_commands(&profile, &dir.0).map_err(wrong)?;
+    }
+    if !app.db.save_tv(id, &name, &profile)? {
+        return Err(bad("Numele e folosit deja de alt televizor sau televizorul a fost șters"));
+    }
+    Ok(json!({"url": "/setari/televizoare"}))
+}
+
+fn tv_action(app: &App, id: i64, action: &str) -> Reply<Value> {
+    match action {
+        "use" if app.db.use_tv(id)? => Ok(json!({"message": "Următoarele titluri se pregătesc pentru acest televizor"})),
+        "delete" if app.db.delete_tv(id)? => Ok(json!({"message": "Șters"})),
+        "use" | "delete" => Err(missing("Televizorul nu există sau e folosit acum")),
+        _ => Err(missing("Acțiune necunoscută")),
+    }
+}
+
 // --- Rute -------------------------------------------------------------------------
 
 async fn upload(State(app): State<Shared>, mut form: Multipart) -> Reply<Json<Value>> {
@@ -622,7 +701,40 @@ pub fn router(app: Shared) -> Router {
     Router::new()
         .route("/", get(|State(app): State<Shared>| blocking(move || home(&app))))
         .route("/adauga", get(|State(app): State<Shared>| {
-            blocking(move || page(&app, "add.html", "/adauga", "", context! {}))
+            blocking(move || page(&app, "add.html", "/adauga", "", context! { delete_original => app.db.delete_original()? }))
+        }))
+        .route("/setari", get(|State(app): State<Shared>| {
+            blocking(move || page(&app, "settings_general.html", "/setari", "", context! { delete_original => app.db.delete_original()? }))
+        }))
+        .route("/setari/televizoare", get(|State(app): State<Shared>| blocking(move || tvs(&app))))
+        .route("/setari/televizoare/{id}", get(|State(app): State<Shared>, Path(id): Path<String>| {
+            blocking(move || tv_page(&app, &id))
+        }))
+        .route("/setari/securitate", get(|State(app): State<Shared>, user: Option<Extension<User>>| {
+            blocking(move || {
+                let user = user.map_or(String::new(), |u| u.0.0);
+                page(&app, "settings_security.html", "/setari/securitate", "", context! { user, first => !app.auth.has_password()? })
+            })
+        }))
+        .route("/api/settings/password", post(|State(app): State<Shared>, user: Option<Extension<User>>, Form(f): Form<Fields>| {
+            blocking(move || {
+                let user = user.map_or(String::new(), |u| u.0.0);
+                app.auth.change(&user, &f)?;
+                let message = "Parola a fost schimbată. Celelalte dispozitive o cer pe cea nouă.";
+                Ok((app.auth.remember_only(&user)?, Json(json!({"message": message}))))
+            })
+        }))
+        .route("/api/settings/logout", post(|State(app): State<Shared>, headers: HeaderMap| {
+            blocking(move || Ok((app.auth.forget(&headers)?, Json(json!({"reload": true})))))
+        }))
+        .route("/api/settings/original", post(|State(app): State<Shared>, Form(f): Form<Fields>| {
+            blocking(move || { app.db.set_delete_original(field(&f, "value") == "1")?; Ok(Json(json!({}))) })
+        }))
+        .route("/api/tv/{id}", post(|State(app): State<Shared>, Path(id): Path<String>, Form(f): Form<Fields>| {
+            blocking(move || save_tv(&app, &id, &f).map(Json))
+        }))
+        .route("/api/tv/{id}/{action}", post(|State(app): State<Shared>, Path((id, action)): Path<(i64, String)>| {
+            blocking(move || tv_action(&app, id, &action).map(Json))
         }))
         .route("/pregatire", get(|State(app): State<Shared>| blocking(move || crate::setup::external(&app))))
         .route("/biblioteca", get(|| async { Redirect::permanent("/") }))
@@ -646,7 +758,8 @@ pub fn main(app: App) -> Result<()> {
     tokio::runtime::Runtime::new()?.block_on(async {
         let listener = tokio::net::TcpListener::bind(&app.cfg.listen).await?;
         println!("BoxTV ascultă pe http://{}", app.cfg.listen);
-        axum::serve(listener, router(Arc::new(app))).await?;
+        let service = auth::protect(app.auth.clone(), router(Arc::new(app))).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        axum::serve(listener, service).await?;
         Ok(())
     })
 }

@@ -36,7 +36,7 @@
   <h2>Alege folderul și parola</h2>
   {% if need_folder %}<label>Folderul pentru filme <input name="folder" value="{{ folder }}" required autocomplete="off" spellcheck="false"></label>{% endif %}
   {% if need_password %}<label>Parola pentru BoxTV <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
-  <p class="hint">Cel puțin 8 caractere. După salvare, browserul ți-o cere; la utilizator poți scrie orice.</p>{% endif %}
+  <p class="hint">Cel puțin 8 caractere. O scrii o singură dată pe fiecare dispozitiv.</p>{% endif %}
   <p class="error" role="alert"></p>
   <button class="primary wide-button">Salvează</button>
 </form>

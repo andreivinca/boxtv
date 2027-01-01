@@ -152,7 +152,7 @@ rpc "$(files | jq -c '{method:"torrent-verify"}')" >/dev/null
 until_ok "filmul e gata pe TV" state Some.Movie ready
 check "publicat prin legătură, fără copie" test "$d/complete/Some.Movie.2020.1080p.mp4" -ef "$d/complete/TV/Filme/Some Movie (2020)/Some Movie (2020).mp4"
 
-for p in / /adauga "/torrent/$hash"; do check "pagina $p" curl -fsS "$ui$p"; done
+for p in / /adauga /setari /setari/televizoare /setari/televizoare/nou /setari/securitate "/torrent/$hash"; do check "pagina $p" curl -fsS "$ui$p"; done
 check "torrentul descărcat nu mai apare pe Acasă" test "$(curl -fsS "$ui/" | grep -c "class=\"download\"")" = 0
 check "meniul episodului trimite la torrent" grep -q "href=\"/torrent/$hash\"" <<<"$(curl -fsS "$ui/serial/Alt%20Serial")"
 until_ok "imaginea episodului" curl -fsS "$ui/still/$hash/0"
@@ -177,12 +177,57 @@ check "copia TV a filmului rămâne" ffprobe -v error "$d/complete/TV/Filme/Some
 api -d value=delete "$ui/api/torrent/$hash/original" >/dev/null
 until_ok "originalele E01 și E02 șterse automat" eval '[[ $(col E01 original_gone)$(col E02 original_gone) == 11 && $(ls "$d/complete/Show.S01.1080p") == Show.S01E03.Bad.1080p.mkv ]]'
 check "E03, neconvertit, își păstrează originalul" test "$(col E03 original_gone)" = 0
+say "Alt televizor, cu conversia imaginii"
+tv() { curl -s -o /dev/null -w '%{http_code}' -H 'X-BoxTV: 1' --data-urlencode "name=$1" --data-urlencode "video_command=$2" -d 'video.h264=1&height=1080&audio.ac3=1&channels=6' --data-urlencode "audio_command=$3" "$ui/api/tv/nou"; }
+ac3='-c:a ac3 -b:a 640k'
+check "comanda cu o cale e refuzată" test "$(tv Rau '-c:v libx264 /tmp/x.mp4' "$ac3")" = 400
+check "comanda greșită e refuzată la salvare" test "$(tv Rau '-c:v libx264 -preset inexistent' "$ac3")" = 400
+check "comanda care produce alt format e refuzată" test "$(tv Rau '-c:v libx265 -preset ultrafast' "$ac3")" = 400
+check "televizorul se salvează" test "$(tv Proba '-c:v libx264 -preset veryfast -pix_fmt yuv420p' "$ac3")" = 200
+check "nu rămân fișiere de probă" test ! -e "$media/tv-work/boxtv-job-proba"
+id=$(sql "SELECT id FROM tvs WHERE name='Proba'")
+check "pagina televizorului" curl -fsS "$ui/setari/televizoare/$id"
+api -d '' "$ui/api/tv/$id/use"; echo
+check "cel ales nu poate fi șters" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-BoxTV: 1' -d '' "$ui/api/tv/$id/delete")" = 404
+api -d value=keep "$ui/api/torrent/$hash/original" >/dev/null
+api -d '' "$ui/api/media/$(mid E03)/redo"; echo
+until_ok "E03 (VP9) e convertit" state E03 ready
+check "H.264 și AC-3" test "$(ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$d/complete/TV/Seriale/Alt Serial/Sezonul 01/E03 - Bad.mp4" | tr '\n' ' ')" = "h264 ac3 "
+api -d value=0 "$ui/api/settings/original" >/dev/null
+check "opțiunea generală ajunge în formular" page /adauga 'value="keep" selected'
+
 api -d '' "$ui/api/torrent/$hash/remove"; echo
 until_ok "torrentul scos la cerere" test ! -e "$d/complete/Show.S01.1080p"
-check "copiile sezonului rămân" test "$(find "$d/complete/TV/Seriale" -name '*.mp4' | wc -l)" = 2
+check "copiile sezonului rămân" test "$(find "$d/complete/TV/Seriale" -name '*.mp4' | wc -l)" = 3
 sleep 5; check "filmul rămâne gata pe TV" state Some.Movie ready
 api -d '' "$ui/api/media/$(mid Some.Movie)/delete"; echo
 until_ok "titlul șters iese complet din evidență" eval '[[ -z $(mid Some.Movie) ]]'
 check "fișierul și dosarul au dispărut" test ! -e "$d/complete/TV/Filme"
+say "Parole, în spatele unui proxy"
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+check "fără parolă, prin proxy nu se intră" test "$(code -H 'X-Forwarded-For: 192.168.1.9' "$ui/")" = 401
+for u in ana ion; do sql "INSERT INTO users VALUES('$u','$(openssl passwd -6 "parola $u")')"; done
+check "cu parole, nici local nu se intră fără" test "$(code "$ui/")" = 401
+check "parola adusă din nginx merge" test "$(code -u 'ana:parola ana' "$ui/")" = 200
+check "parola altuia nu merge" test "$(code -u 'ana:parola ion' "$ui/")" = 401
+check "pagina arată utilizatorul" grep -q 'pentru ana' <<<"$(curl -fsS -u 'ana:parola ana' "$ui/setari/securitate")"
+change() { code -u "ana:parola ana" -H 'X-BoxTV: 1' --data-urlencode "current=$1" -d 'password=alta parola&again=alta parola' "$ui/api/settings/password"; }
+check "parola actuală greșită e refuzată" test "$(change gresita)" = 403
+check "parola se schimbă" test "$(change 'parola ana')" = 200
+check "merge doar cea nouă" test "$(code -u 'ana:parola ana' "$ui/")$(code -u 'ana:alta parola' "$ui/")" = 401200
+check "celălalt utilizator nu e atins" test "$(code -u 'ion:parola ion' "$ui/")" = 200
+login() { code -c "$root/$1" -H 'X-BoxTV: 1' --data-urlencode "username=$2" --data-urlencode "password=$3" "$ui/api/login"; }
+check "pagina de intrare în locul ferestrei din browser" bash -c "curl -si '$ui/' | grep -q 'data-save=\"/api/login\"' && ! curl -si '$ui/' | grep -qi www-authenticate"
+check "intrarea cu parolă greșită e refuzată" test "$(login telefon ana gresita)" = 403
+check "intrarea cere antetul propriu" test "$(code -d 'username=ana&password=alta parola' "$ui/api/login")" = 403
+check "intră o dată pe două dispozitive" test "$(login telefon ana 'alta parola')$(login laptop ana 'alta parola')" = 200200
+web_pid=$web; kill "$web_pid"; wait "$web_pid" || true; "$bin" web >>"$root/web.log" 2>&1 & web=$!
+until_ok "rămâne conectat și după repornirea BoxTV" curl -fsS -b "$root/telefon" "$ui/"
+check "tokenul nu e în bază" test -z "$(sql "SELECT 1 FROM sessions WHERE token='$(awk '$6=="boxtv"{print $7}' "$root/telefon")'")"
+check "schimb parola de pe telefon" test "$(code -b "$root/telefon" -c "$root/telefon" -H 'X-BoxTV: 1' -d 'current=alta parola&password=parola trei&again=parola trei' "$ui/api/settings/password")" = 200
+check "telefonul rămâne, laptopul iese" test "$(code -b "$root/telefon" "$ui/")$(code -b "$root/laptop" "$ui/")" = 200401
+check "ieșirea din cont" test "$(code -b "$root/telefon" -H 'X-BoxTV: 1' -d '' "$ui/api/settings/logout")$(code -b "$root/telefon" "$ui/")" = 200401
+check "parola uitată se șterge din terminal" "$bin" parola
+check "apoi se intră de pe acest calculator" test "$(code "$ui/")$(code -H 'Host: rau.example' "$ui/")" = 200401
 say "Toate verificările au trecut"
 if [[ ${KEEP:-} ]]; then echo "Mediul rămâne pornit; oprește cu Ctrl+C"; wait "$web"; fi

@@ -1,0 +1,20 @@
+{% extends "settings.html" %}
+{% block pane %}
+<p class="soft lead">Filmele se pregătesc pentru televizorul ales. Ce e deja gata rămâne cum este.</p>
+<ul class="rows tvs" data-live="tvs">
+{% for item in tvs %}{% set t = item.t %}
+  <li class="row" data-key="tv{{ t.id }}">
+    <div class="line"><strong>{{ t.name }}</strong>{% if t.active %}<em>Ales</em>{% endif %}</div>
+    <p>{{ item.video }} · {{ item.size }}{% if t.hdr %} · HDR{% endif %}{% if t.dolby_vision %} · Dolby Vision{% endif %}</p>
+    <p>{{ item.audio }} · {{ "5.1" if t.channels == 6 else "stereo" }}</p>
+    <p>{{ "Convertește imaginea neacceptată" if t.video_command else "Nu convertește imaginea" }}</p>
+    <div class="actions">
+      {% if not t.active %}<button data-post="/api/tv/{{ t.id }}/use">Alege</button>{% endif %}
+      <a class="button plain" href="/setari/televizoare/{{ t.id }}">Modifică</a>
+      {% if not t.active %}<button class="danger" data-post="/api/tv/{{ t.id }}/delete" data-confirm="Ștergi {{ t.name }}?" data-ok="Șterge" data-text="Se șterg doar formatele și comenzile lui. Filmele rămân.">Șterge</button>{% endif %}
+    </div>
+  </li>
+{% endfor %}
+</ul>
+<a class="button" href="/setari/televizoare/nou">Adaugă un televizor</a>
+{% endblock %}

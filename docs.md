@@ -50,10 +50,10 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 1. Identificăm fiecare fișier prin hash-ul torrentului și indexul din Transmission. Păstrăm asocierea când sezonul se mută în `complete`.
 2. Pentru seriale, ordonăm numeric după sezon și episod. Dăm prioritate mare următorului episod selectat. Când se termină, promovăm următorul. Respectăm fișierele deselectate și prioritățile manuale. Ordinea efectivă depinde și de disponibilitatea datelor la ceilalți participanți.
 3. Procesăm doar fișiere complete, cu dimensiunea verificată. Ignorăm `.part`, mostrele și propriile rezultate. Evităm două conversii simultane pe server.
-4. Inspectăm sursa cu FFprobe. Pentru profilul 4K testat copiem fluxul HEVC compatibil HDR10 în MP4 cu eticheta `hvc1`, eliminăm metadatele Dolby Vision și convertim sunetul în AAC stereo. Excepție: Dolby Vision profil 5 nu are strat HDR10, așa că îl păstrăm în MP4 cu eticheta `dvh1`, variantă care pornește pe Philips (ca MKV nu pornește). Dacă lipsește un strat video compatibil, semnalăm problema înaintea unei recodări costisitoare.
+4. Inspectăm sursa cu FFprobe și o comparăm cu profilul televizorului ales în Setări: ce e acceptat se copiază, restul trece prin comanda de conversie a profilului. Comanda rulează fără shell, în dosarul temporar al lucrării, și nu poate conține căi; la salvare o încercăm pe o secundă de imagine generată. Dacă profilul nu are comandă pentru imagine, titlul cere atenție. Pentru profilul 4K testat copiem fluxul HEVC compatibil HDR10 în MP4 cu eticheta `hvc1`, eliminăm metadatele Dolby Vision și convertim sunetul în AAC stereo. Excepție: Dolby Vision profil 5 nu are strat HDR10, așa că îl păstrăm în MP4 cu eticheta `dvh1`, variantă care pornește pe Philips (ca MKV nu pornește). Dolby Vision fără strat compatibil nu se convertește, pentru că ar ieși cu culori greșite.
 5. Preferăm subtitrarea engleză standard, apoi varianta SDH. Toate pistele text intră în MP4, ca să poată fi alese din televizor. Limba preferată este prima pistă și devine și fișierul `.srt` cu același nume. Semnalăm când nu există subtitrarea cerută.
 6. Scriem temporar în afara bibliotecii. Verificăm durata și pistele, apoi publicăm subtitrarea și fișierul video. Pentru surse deja compatibile, evaluăm publicarea directă fără o copie suplimentară.
-7. Afișăm avertizare sub 30 GiB liberi. Înainte de procesare rezervăm spațiu pentru descărcările rămase, rezultatul estimat și o marjă de 20 GiB. La spațiu insuficient, amânăm procesarea. Nu ștergem automat copii. După ce torrentul s-a descărcat complet, îl oprim și ștergem automat fiecare original a cărui copie este verificată și văzută în catalogul DLNA, apoi scoatem torrentul; opțiunea se poate dezactiva per torrent.
+7. Afișăm avertizare sub 30 GiB liberi. Înainte de procesare rezervăm spațiu pentru descărcările rămase, rezultatul estimat și o marjă de 20 GiB. La spațiu insuficient, amânăm procesarea. Nu ștergem automat copii. După ce torrentul s-a descărcat complet, îl oprim și ștergem automat fiecare original a cărui copie este verificată și văzută în catalogul DLNA, apoi scoatem torrentul; opțiunea se poate dezactiva per torrent, iar valoarea pentru torrentele noi e în Setări → General.
 8. „Șterge” elimină titlul și originalul lui, iar evidența dispare odată cu torrentul. Acțiunile asupra originalelor rămân separate. Nu facem seeding: torrentul se oprește imediat ce s-a descărcat.
 
 ## Arhitectură propusă
@@ -63,7 +63,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 - **Procesare** prin `boxtv worker`, același binar Rust, care raportează progresul și reia lucrările după restart. Înlocuiește `prepare.py`. Un singur serviciu preia lucrări din coadă.
 - **SQLite** pentru preferințe, asocierea sursă–copie, istoric, erori și starea procesării. Importăm istoricul existent înainte de schimbarea automatizării.
 - **Publicare DLNA** prin ReadyMedia. După validarea noii structuri, expunem pe TV doar biblioteca organizată pentru a evita duplicatele și originalele incompatibile.
-- **Instalare** prin systemd pe `boxdev`, cu aplicația ascultând local în spatele unui proxy autentificat. Acces inițial din LAN. Păstrăm parolele în afara proiectului, validăm căile și nu înregistrăm în jurnale linkuri magnet complete sau chei private de tracker.
+- **Instalare** prin systemd pe `boxdev`, cu aplicația ascultând local în spatele unui proxy, și cu parolă proprie. Acces inițial din LAN. Păstrăm parolele în afara proiectului, validăm căile și nu înregistrăm în jurnale linkuri magnet complete sau chei private de tracker.
 
 ## Ordinea implementării
 
@@ -88,7 +88,7 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 ### Ulterior
 
 - [ ] Integrare Omarchy pentru linkuri magnet, notificări desktop și comanda `torrent`.
-- [ ] Acces opțional prin Tailscale și profiluri suplimentare de redare.
+- [ ] Acces opțional prin Tailscale. Profilurile de redare sunt în Setări → Televizoare.
 
 ## Test de acceptanță
 
@@ -102,8 +102,8 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 
 | Comandă | Efect |
 | --- | --- |
-| `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola Transmission. |
-| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
+| `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
+| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
 | `tests/setup.sh debian`, `tests/setup.sh arch` | Instalarea de la zero într-un container curat, cu comanda afișată în pagină. |
 | `git tag v0.0.2 && git push origin v0.0.2` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
 | `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |

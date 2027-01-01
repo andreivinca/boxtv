@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::tv::{self, Profile};
+
 #[derive(Serialize)]
 pub struct Language {
     pub code: &'static str,
@@ -209,6 +211,14 @@ impl Stream {
     fn needs_dolby_vision(&self) -> bool {
         self.codec_name == "hevc" && self.dolby_vision().is_some_and(|d| d["dv_profile"] == 5)
     }
+    fn hdr(&self) -> bool {
+        matches!(self.color_transfer.as_str(), "smpte2084" | "arib-std-b67")
+    }
+    /// Puțin peste limită sunt și filmele obișnuite, de exemplu 1920×1088 sau 4096×2160.
+    fn larger_than(&self, height: i64) -> bool {
+        let width = tv::SIZES.iter().find(|s| s.0 == height).map_or(i64::MAX, |s| s.1);
+        self.width as i64 * 100 > width * 107 || self.height as i64 * 100 > height * 102
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -267,30 +277,99 @@ pub struct Choice<'a> {
     pub subs: Vec<&'a Stream>,
     pub sub_used: String,
     pub warning: String,
+    /// Opțiunile de conversie; `None` înseamnă că pista se copiază neschimbată.
+    pub video_args: Option<Vec<String>>,
+    pub audio_args: Option<Vec<String>>,
 }
 
-/// Alege pistele sau explică de ce sursa ar cere o recodare video.
-pub fn choose<'a>(info: &'a Info, wanted: &str) -> Result<Choice<'a>> {
-    let video = info.of("video").find(|s| !s.flag("attached_pic")).context("Fișierul nu are pistă video")?;
-    match video.codec_name.as_str() {
-        "h264" if !matches!(video.pix_fmt.as_str(), "yuv420p" | "yuvj420p") => {
-            bail!("H.264 {}: televizoarele redau de obicei doar 8 biți 4:2:0, deci ar fi nevoie de recodare", video.pix_fmt)
+/// De ce televizorul nu poate reda imaginea așa cum este; gol dacă poate.
+fn refused(v: &Stream, tv: &Profile) -> String {
+    let codec = tv::name(tv::VIDEO, &v.codec_name);
+    if !tv.video.contains(&v.codec_name) {
+        format!("Televizorul nu acceptă {codec}")
+    } else if v.codec_name == "h264" && !matches!(v.pix_fmt.as_str(), "yuv420p" | "yuvj420p") {
+        format!("H.264 {}: televizoarele redau de obicei doar 8 biți 4:2:0", v.pix_fmt)
+    } else if v.larger_than(tv.height) {
+        format!("Imaginea de {}×{} depășește rezoluția televizorului", v.width, v.height)
+    } else if v.hdr() && !tv.hdr && !v.needs_dolby_vision() {
+        "Televizorul nu acceptă HDR".into()
+    } else {
+        String::new()
+    }
+}
+
+/// Opțiunile video complete: comanda din profil, plus micșorarea și trecerea la SDR când sunt necesare.
+fn video_arguments(v: &Stream, tv: &Profile) -> Result<Vec<String>> {
+    let mut args = tv::parse(&tv.video_command, "-c:v")?;
+    let encoder = tv::option(&args, "-c:v").unwrap_or_default().to_string();
+    let mut filters = vec![];
+    if v.larger_than(tv.height) {
+        let (height, width, _) = tv::SIZES.iter().find(|s| s.0 == tv.height).context("Rezoluție necunoscută")?;
+        filters.push(format!("scale=w={width}:h={height}:force_original_aspect_ratio=decrease:force_divisible_by=2"));
+    }
+    // H.264 pe 8 biți nu poate păstra HDR, chiar dacă televizorul îl acceptă.
+    if v.hdr() && (!tv.hdr || encoder.contains("264")) {
+        filters.push(format!(
+            "zscale=tin={}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+             tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,\
+             sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL",
+            v.color_transfer
+        ));
+    }
+    // FFmpeg folosește doar ultimul -vf, deci le unim; ale utilizatorului pot muta imaginea pe placa video.
+    while let Some(i) = args.iter().position(|a| a == "-vf" || a == "-filter:v") {
+        args.remove(i);
+        if i < args.len() {
+            filters.push(args.remove(i));
         }
-        "h264" | "hevc" => {}
-        other => bail!("Codec video {other}: ar fi nevoie de recodare, pe care BoxTV nu o face"),
     }
-    if let Some(dv) = video.dolby_vision()
-        && !video.needs_dolby_vision()
-        && !matches!(dv["dv_bl_signal_compatibility_id"].as_i64(), Some(1 | 2 | 4))
-    {
-        bail!("Dolby Vision profil {} fără strat HDR10/SDR compatibil: ar fi nevoie de recodare", dv["dv_profile"]);
+    if !filters.is_empty() {
+        args.extend(["-vf".into(), filters.join(",")]);
     }
+    if encoder.contains("265") || encoder.contains("hevc") {
+        args.extend(["-tag:v", "hvc1"].map(String::from));
+    }
+    if matches!(encoder.as_str(), "libx265" | "libsvtav1") {
+        args.extend(["-dolbyvision", "0"].map(String::from));
+    }
+    Ok(args)
+}
+
+fn audio_arguments(a: &Stream, tv: &Profile) -> Result<Vec<String>> {
+    let mut args = tv::parse(&tv.audio_command, "-c:a")?;
+    args.extend(["-ac".into(), if a.channels >= 6 { tv.channels } else { 2 }.to_string()]);
+    Ok(args)
+}
+
+/// Alege pistele și ce trebuie convertit pentru televizor sau explică de ce nu se poate.
+pub fn choose<'a>(info: &'a Info, wanted: &str, tv: &Profile) -> Result<Choice<'a>> {
+    let video = info.of("video").find(|s| !s.flag("attached_pic")).context("Fișierul nu are pistă video")?;
+    let reason = refused(video, tv);
+    if let Some(dv) = video.dolby_vision() {
+        if video.needs_dolby_vision() {
+            // Fără strat HDR10, orice conversie ar strica culorile.
+            ensure!(tv.dolby_vision, "Dolby Vision profil 5: merge doar pe un televizor cu Dolby Vision și nu poate fi convertit");
+            ensure!(reason.is_empty(), "{reason}, iar Dolby Vision profil 5 nu poate fi convertit");
+        } else if !matches!(dv["dv_bl_signal_compatibility_id"].as_i64(), Some(1 | 2 | 4)) {
+            bail!("Dolby Vision profil {} fără strat HDR10/SDR compatibil: nu poate fi convertit", dv["dv_profile"]);
+        }
+    }
+    let video_args = if reason.is_empty() {
+        None
+    } else if tv.video_command.is_empty() {
+        bail!("{reason}. Conversia imaginii e oprită; o poți porni din Setări → Televizoare.");
+    } else {
+        Some(video_arguments(video, tv)?)
+    };
     let english = &LANGUAGES[0];
     let audio = info
         .of("audio")
         .min_by_key(|s| (s.flag("comment"), !s.is(english), !s.flag("default")))
         .context("Fișierul nu are pistă audio")?;
-    let mut choice = Choice { video, audio, subs: vec![], sub_used: String::new(), warning: String::new() };
+    let plays = tv.audio.contains(&audio.codec_name) && (1..=tv.channels).contains(&audio.channels);
+    let audio_args = if plays { None } else { Some(audio_arguments(audio, tv)?) };
+    let mut choice =
+        Choice { video, audio, subs: vec![], sub_used: String::new(), warning: String::new(), video_args, audio_args };
     let wanted = language(wanted).unwrap_or(english);
     if wanted.code == "none" {
         return Ok(choice);
@@ -322,9 +401,9 @@ pub fn can_link(path: &Path, info: &Info, c: &Choice) -> bool {
     matches!(ext.as_str(), "mp4" | "m4v")
         && c.video.dolby_vision().is_none()
         && info.of("audio").next().is_some_and(|first| first.index == c.audio.index)
-        && c.audio.codec_name == "aac"
-        && (1..=2).contains(&c.audio.channels)
-        && (c.video.codec_name == "h264" || c.video.codec_tag_string == "hvc1")
+        && c.video_args.is_none()
+        && c.audio_args.is_none()
+        && (c.video.codec_name != "hevc" || c.video.codec_tag_string == "hvc1")
 }
 
 /// `video_out` None înseamnă doar extragerea subtitrării.
@@ -339,12 +418,22 @@ pub fn arguments(source: &Path, seconds: f64, c: &Choice, video_out: Option<&Pat
         for s in [c.video, c.audio].iter().chain(&c.subs) {
             add(&["-map", &format!("0:{}", s.index)]);
         }
-        add(&["-map_metadata", "-1", "-map_chapters", "-1", "-c:v", "copy", "-c:a", "aac", "-ac", "2"]);
-        add(&["-aac_coder", "fast", "-b:a", "192k", "-metadata:s:a:0", &format!("language={}", c.audio.lang())]);
-        if c.video.needs_dolby_vision() {
+        add(&["-map_metadata", "-1", "-map_chapters", "-1"]);
+        add(&["-metadata:s:a:0", &format!("language={}", c.audio.lang())]);
+        for (args, copy) in [(&c.video_args, "-c:v"), (&c.audio_args, "-c:a")] {
+            match args {
+                Some(args) => add(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+                None => add(&[copy, "copy"]),
+            }
+        }
+        if c.video_args.is_some() {
+            // Eticheta și metadatele vin odată cu opțiunile de conversie.
+        } else if c.video.needs_dolby_vision() {
             add(&["-strict", "unofficial", "-tag:v", "dvh1"]);
         } else if c.video.codec_name == "hevc" {
             add(&["-bsf:v", "dovi_rpu=strip=1", "-tag:v", "hvc1"]);
+        } else if c.video.dolby_vision().is_some() {
+            add(&["-bsf:v", "dovi_rpu=strip=1"]);
         }
         for (i, sub) in c.subs.iter().enumerate() {
             add(&["-c:s", "mov_text", &format!("-metadata:s:s:{i}"), &format!("language={}", sub.lang())]);
@@ -380,10 +469,12 @@ impl std::fmt::Display for Interrupted {
 impl std::error::Error for Interrupted {}
 
 pub fn convert(
-    args: &[OsString], seconds: f64, log: &Path, mut progress: impl FnMut(f64), stopping: impl Fn() -> bool,
+    args: &[OsString], seconds: f64, dir: &Path, mut progress: impl FnMut(f64), stopping: impl Fn() -> bool,
 ) -> Result<()> {
+    let log = &dir.join("log");
     let mut child = Command::new("ffmpeg")
         .args(args)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(File::create(log)?)
@@ -409,12 +500,38 @@ pub fn convert(
     Ok(())
 }
 
+/// O secundă de imagine 4K HDR redusă, cu sunet 5.1, trecută prin comenzile profilului.
+pub fn test_commands(tv: &Profile, dir: &Path) -> Result<()> {
+    let out = dir.join("proba.mp4");
+    let run = |args: &[String], inputs: &[&str]| -> Result<Info> {
+        let mut all: Vec<OsString> = ["-nostdin", "-y", "-v", "error", "-xerror", "-progress", "pipe:1", "-nostats", "-f", "lavfi", "-i"].map(OsString::from).into();
+        all.extend(inputs.iter().chain(&["-t", "1"]).map(OsString::from));
+        all.extend(args.iter().map(OsString::from));
+        all.push(out.clone().into());
+        convert(&all, 1.0, dir, |_| {}, || false)?;
+        probe(&out)
+    };
+    if !tv.video_command.is_empty() {
+        // Sursa e mereu HDR, ca să verificăm și trecerea la SDR.
+        let source = Stream { color_transfer: "smpte2084".into(), width: 1280, height: 720, ..Default::default() };
+        let input = "testsrc2=s=1280x720:r=24,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+        let result = run(&video_arguments(&source, tv)?, &[input]).context("Conversia imaginii")?;
+        let codec = &result.of("video").next().context("Conversia imaginii nu a produs nicio imagine")?.codec_name;
+        ensure!(tv.video.contains(codec), "Comanda produce {}, format nebifat la imagine", tv::name(tv::VIDEO, codec));
+    }
+    let source = Stream { channels: 6, ..Default::default() };
+    let result = run(&audio_arguments(&source, tv)?, &["anullsrc=r=48000:cl=5.1"]).context("Conversia sunetului")?;
+    let codec = &result.of("audio").next().context("Conversia sunetului nu a produs niciun sunet")?.codec_name;
+    ensure!(tv.audio.contains(codec), "Comanda produce {}, format nebifat la sunet", tv::name(tv::AUDIO, codec));
+    Ok(())
+}
+
 pub fn verify(seconds: f64, out: &Path, c: &Choice) -> Result<()> {
     let result = probe(out)?;
     ensure!((result.duration()? - seconds).abs() <= 3.0, "Verificare eșuată: durata copiei diferă de original");
     let video = result.of("video").next();
     ensure!(
-        video.is_some_and(|v| v.codec_name == c.video.codec_name) && result.of("audio").next().is_some(),
+        video.is_some_and(|v| c.video_args.is_some() || v.codec_name == c.video.codec_name) && result.of("audio").next().is_some(),
         "Verificare eșuată: lipsește pista video sau audio"
     );
     ensure!(result.of("subtitle").count() == c.subs.len(), "Verificare eșuată: lipsesc subtitrări");
@@ -438,6 +555,7 @@ mod tests {
 
     #[test]
     fn subtitle_choice() {
+        let tv = Profile::default();
         let video = json!({"index": 0, "codec_type": "video", "codec_name": "hevc"});
         let audio = json!({"index": 1, "codec_type": "audio", "codec_name": "eac3"});
         let sub = |index: i64, codec: &str, lang: &str, sdh: i64| {
@@ -446,34 +564,68 @@ mod tests {
         };
         let all = info(json!([video, audio, sub(2, "subrip", "eng", 1), sub(3, "subrip", "eng", 0),
                               sub(4, "hdmv_pgs_subtitle", "rum", 0)]));
-        assert_eq!(choose(&all, "eng").unwrap().subs.iter().map(|s| s.index).collect::<Vec<_>>(), [3, 2]);
-        let ro = choose(&all, "rum").unwrap();
+        assert_eq!(choose(&all, "eng", &tv).unwrap().subs.iter().map(|s| s.index).collect::<Vec<_>>(), [3, 2]);
+        let ro = choose(&all, "rum", &tv).unwrap();
         assert_eq!((ro.subs[0].index, ro.sub_used.as_str()), (3, "eng"));
         assert!(ro.warning.contains("imagine"));
-        let none = choose(&all, "none").unwrap();
+        let none = choose(&all, "none", &tv).unwrap();
         assert!(none.subs.is_empty() && none.warning.is_empty());
         let only_sdh = info(json!([video, audio, sub(2, "subrip", "eng", 1)]));
-        assert_eq!(choose(&only_sdh, "eng").unwrap().subs[0].index, 2);
-        assert!(!choose(&info(json!([video, audio])), "eng").unwrap().warning.is_empty());
+        assert_eq!(choose(&only_sdh, "eng", &tv).unwrap().subs[0].index, 2);
+        assert!(!choose(&info(json!([video, audio])), "eng", &tv).unwrap().warning.is_empty());
     }
 
     #[test]
     fn incompatible_sources() {
+        let tv = Profile { dolby_vision: true, ..Default::default() };
         let audio = json!({"index": 1, "codec_type": "audio", "codec_name": "aac"});
         let dv = |profile: i64, id: i64| json!({"codec_type": "video", "codec_name": "hevc",
             "side_data_list": [{"dv_profile": profile, "dv_bl_signal_compatibility_id": id}]});
-        assert!(choose(&info(json!([dv(8, 0), audio])), "eng").is_err());
+        assert!(choose(&info(json!([dv(8, 0), audio])), "eng", &tv).is_err());
         for (profile, id, tag, other) in [(5, 0, "dvh1", "hvc1"), (8, 1, "hvc1", "dvh1")] {
             let info = info(json!([dv(profile, id), audio]));
-            let choice = choose(&info, "none").unwrap();
+            let choice = choose(&info, "none", &tv).unwrap();
             let args = arguments(Path::new("/a"), 10.0, &choice, Some(Path::new("/b")), Path::new("/c"));
             assert!(args.contains(&tag.into()) && !args.contains(&other.into()));
             assert_eq!(args.contains(&"dovi_rpu=strip=1".into()), profile == 8);
         }
         for (codec, pix) in [("av1", "yuv420p"), ("h264", "yuv420p10le")] {
             let video = json!({"codec_type": "video", "codec_name": codec, "pix_fmt": pix});
-            assert!(choose(&info(json!([video, audio])), "eng").is_err());
+            assert!(choose(&info(json!([video, audio])), "eng", &tv).is_err());
         }
+    }
+
+    #[test]
+    fn profile_decides_what_is_converted() {
+        let source = |codec: &str, h: usize, transfer: &str, audio: &str, channels: i64| {
+            info(json!([{"index": 0, "codec_type": "video", "codec_name": codec, "pix_fmt": "yuv420p", "width": h * 16 / 9, "height": h,
+                         "color_transfer": transfer}, {"index": 1, "codec_type": "audio", "codec_name": audio, "channels": channels}]))
+        };
+        let [_, (_, uhd), (_, hd)] = tv::presets();
+        let args = |i: &Info, tv: &Profile| {
+            let c = choose(i, "none", tv).unwrap();
+            (c.video_args.map(|a| a.join(" ")), c.audio_args.map(|a| a.join(" ")))
+        };
+        assert_eq!(args(&source("hevc", 2160, "smpte2084", "aac", 2), &uhd), (None, None));
+        assert_eq!(args(&source("hevc", 2160, "smpte2084", "eac3", 6), &uhd), (None, Some(format!("{} -ac 2", tv::AAC))));
+        assert_eq!(args(&source("h264", 1088, "bt709", "aac", 6), &hd).0, None);
+        let (video, _) = args(&source("hevc", 2160, "smpte2084", "aac", 2), &hd);
+        let video = video.unwrap();
+        assert!(video.contains("-c:v libx264") && video.contains("scale=w=1920:h=1080") && video.contains("tonemap"), "{video}");
+        assert!(!args(&source("hevc", 1080, "bt709", "aac", 2), &hd).0.unwrap().contains("-vf"));
+        // Filtrele utilizatorului vin după ale noastre, într-un singur -vf.
+        let vaapi = Profile { video_command: tv::VIDEO_COMMANDS[4].1.into(), ..hd.clone() };
+        let video = args(&source("h264", 2160, "bt709", "aac", 2), &vaapi).0.unwrap();
+        assert!(video.matches("-vf").count() == 1 && video.contains("force_divisible_by=2,format=nv12,hwupload"), "{video}");
+        let surround = Profile { audio: vec!["ac3".into()], channels: 6, audio_command: tv::AUDIO_COMMANDS[1].1.into(), ..uhd.clone() };
+        assert_eq!(args(&source("h264", 1080, "", "ac3", 6), &surround).1, None);
+        assert!(args(&source("h264", 1080, "", "dts", 8), &surround).1.unwrap().ends_with("-ac 6"));
+        let off = choose(&source("av1", 1080, "", "aac", 2), "none", &uhd).unwrap_err().to_string();
+        assert!(off.contains("AV1") && off.contains("Setări"), "{off}");
+        // Dolby Vision profil 5 nu se convertește niciodată.
+        let dv = info(json!([{"codec_type": "video", "codec_name": "hevc", "side_data_list": [{"dv_profile": 5}]},
+                             {"codec_type": "audio", "codec_name": "aac"}]));
+        assert!(choose(&dv, "none", &uhd).is_err() && choose(&dv, "none", &Profile { dolby_vision: true, ..hd }).is_err());
     }
 
     #[test]

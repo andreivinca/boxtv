@@ -25,7 +25,10 @@ nav a { display: flex; align-items: center; gap: 8px; padding: 9px 15px; border-
 nav a:hover { color: var(--text); }
 nav a[aria-current] { color: var(--text); background: var(--raised); }
 nav svg { width: 19px; height: 19px; }
-.disk { display: grid; gap: 6px; width: 128px; font-size: .82rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+.pill { display: contents; } nav .phone { display: none; }
+.disk { display: grid; gap: 6px; width: 128px; font-size: .82rem; color: var(--soft); }
+.gear { display: grid; place-items: center; width: 42px; height: 42px; margin-left: -12px; border-radius: 50%; color: var(--soft); transition: color .15s, background .15s; }
+.gear:hover { color: var(--text); } .gear[aria-current] { color: var(--text); background: var(--raised); }
 .disk i, .bar { display: block; height: 4px; border-radius: 9px; background: var(--line); overflow: hidden; }
 .disk b, .bar i { display: block; height: 100%; border-radius: 9px; background: var(--soft); transition: width .6s; }
 .bar i { background: var(--accent); }
@@ -159,11 +162,37 @@ textarea { resize: vertical; overflow-wrap: anywhere; }
 .checks svg, .checks .spin { width: 20px; height: 20px; margin-top: 2px; } .checks svg { color: #8fd18b; stroke-width: 2.4; }
 .checks .missing svg, .checks .bad svg, .checks .bad p { color: var(--bad); } .checks .warn svg, .checks .warn p { color: var(--accent); }
 .checks .todo svg { color: var(--soft); stroke-width: 1.8; }
+.tabs { display: flex; gap: 4px; margin-bottom: 22px; padding: 4px; border-radius: 99px; background: var(--raised); }
+.tabs a { flex: 1; padding: 9px 10px; border-radius: 99px; color: var(--soft); text-align: center; text-decoration: none; font-weight: 550; font-size: .94rem; transition: color .15s, background .15s; }
+.tabs a:hover { color: var(--text); } .tabs a[aria-current] { color: var(--text); background: #34373d; }
+.lead { margin-bottom: 16px; }
+.tvs .actions { margin: 12px 0 6px; } .tvs .row { padding: 18px 22px; } .tvs .row em { color: var(--accent); }
+.button.plain { margin: 0; background: #2c2e33; color: var(--text); font-weight: 550; } .button.plain:hover { background: #383b41; }
+input[type=checkbox] { display: inline-block; width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+.check { display: flex; align-items: flex-start; gap: 13px; color: var(--text); font-size: 1rem; cursor: pointer; }
+.check input[type=checkbox] { margin-top: 2px; } .check small { display: block; margin-top: 3px; color: var(--soft); font-size: .87rem; font-weight: 400; }
+.panel > :last-child { margin-bottom: 0; }
+.chips { display: flex; flex-wrap: wrap; gap: 9px; margin: 14px 0 20px; }
+.chips label { display: flex; align-items: center; gap: 9px; margin: 0; padding: 9px 15px 9px 12px; border: 1px solid var(--line); border-radius: 99px; color: var(--soft); cursor: pointer; }
+.chips label:has(:checked) { color: var(--text); background: var(--hover); border-color: #44474e; }
+.chips label:hover { border-color: #5a5d65; }
+textarea[name$=_command] { font: .87rem/1.5 ui-monospace, monospace; }
+.fills { display: flex; flex-wrap: wrap; gap: 7px; margin: -8px 0 18px; } .fills button { min-height: 34px; padding: 5px 13px; font-size: .84rem; }
 .command { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; padding: 10px 10px 10px 16px; border-radius: 12px; background: var(--bg); }
 .command code { flex: 1; min-width: 0; font: .87rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
 .panel h2 + p { margin-top: -8px; } .panel h3 { margin: 18px 0 0; font-size: .94rem; font-weight: 600; }
 .others { margin-top: 18px; } .others summary { color: var(--soft); cursor: pointer; font-weight: 550; }
 .hint { color: var(--soft); font-size: .87rem; margin-top: 10px; } form .hint { margin: -8px 0 16px; }
+.login { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; }
+.login header, .login footer { display: none; }
+.login main { width: 100%; max-width: 312px; padding: 24px 16px 10vh; }
+.login form { display: grid; gap: 10px; text-align: center; }
+.login form img { margin: auto; }
+.login h1 { margin: 2px 0 14px; font-size: 1.2rem; font-weight: 650; }
+.login input { min-height: 42px; margin: 0; padding: 8px 13px; border-radius: 10px; background: var(--raised); }
+.login input:focus-visible { outline: none; border-color: var(--accent); }
+.login .error { font-size: .87rem; }
+.login button { border-radius: 10px; }
 .note a { color: inherit; font-weight: 600; }
 
 dialog { width: min(460px, calc(100vw - 28px)); padding: 26px; color: var(--text); background: #202226; border: 0; border-radius: 22px; box-shadow: 0 30px 90px rgb(0 0 0 / .6); }
@@ -179,13 +208,22 @@ dialog .actions { justify-content: flex-end; margin-top: 24px; }
 @media (hover: hover) and (min-width: 700px) { .wide { display: block; } }
 @media (max-width: 700px) {
   header, main { padding-inline: 16px; }
-  header { height: 62px; justify-content: space-between; }
+  header { height: 62px; gap: 14px; } .disk { margin-left: auto; } .gear { display: none; }
   main { padding-bottom: 24px; } footer { padding: 0 16px 104px; }
   section { margin-bottom: 36px; }
-  nav { position: fixed; inset: auto 0 0; z-index: 10; padding: 7px 10px calc(7px + env(safe-area-inset-bottom)); background: rgb(20 21 24 / .97); border-top: 1px solid var(--line); }
-  nav a { flex: 1; flex-direction: column; gap: 2px; padding: 5px; font-size: .76rem; border-radius: 12px; }
-  nav a[aria-current] { background: none; color: var(--accent); }
-  nav svg { width: 23px; height: 23px; }
+  /* Bară plutitoare în stânga și „Adaugă” singur, rotund, în dreapta. */
+  nav { position: fixed; inset: auto 0 0; z-index: 10; justify-content: space-between; padding: 22px 16px max(16px, calc(8px + env(safe-area-inset-bottom))); background: linear-gradient(transparent, var(--bg) 85%); pointer-events: none; }
+  .pill { display: flex; padding: 4px 5px; }
+  .pill, nav .add { height: 55px; border-radius: 99px; background: #272931; pointer-events: auto; }
+  nav a { justify-content: center; color: #7e8088; }
+  .pill a { flex-direction: column; gap: 3px; width: 66px; padding: 0; font-size: 11px; line-height: 14px; letter-spacing: .02em; }
+  .pill a + a { margin-left: -4px; }
+  nav a[aria-current] { color: #e4e4eb; background: #3f3f46; }
+  .pill a[aria-current] { font-weight: 700; }
+  nav svg { width: 20px; height: 20px; }
+  nav .phone { display: flex; } nav .phone svg { overflow: visible; padding: 1.5px; stroke-width: 2.1; } /* rotița umple tot cadrul; o aducem la mărimea casei */
+  nav .add { width: 55px; padding: 0; color: #e4e4eb; }
+  nav .add svg { width: 30px; height: 30px; stroke-width: 1.45; } nav .add span { position: absolute; opacity: 0; }
   #toast { bottom: calc(86px + env(safe-area-inset-bottom)); border-radius: 16px; }
   .grid { grid-template-columns: 1fr 1fr; gap: 22px 12px; }
   .state { padding: 26px 10px 10px; font-size: .8rem; } .state p { line-height: 1.25; }

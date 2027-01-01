@@ -1,3 +1,4 @@
+mod auth;
 mod config;
 mod db;
 mod dlna;
@@ -9,6 +10,7 @@ mod names;
 mod setup;
 mod stills;
 mod transmission;
+mod tv;
 mod web;
 mod worker;
 
@@ -17,14 +19,17 @@ use anyhow::{Result, bail};
 pub struct App {
     cfg: config::Config,
     db: db::Db,
+    auth: std::sync::Arc<auth::Auth>,
     transmission: transmission::Transmission,
     dlna: dlna::Dlna,
 }
 
 impl App {
     fn new(cfg: config::Config) -> Result<Self> {
+        let db = db::Db::open(&cfg.db)?;
         Ok(Self {
-            db: db::Db::open(&cfg.db)?,
+            auth: std::sync::Arc::new(auth::Auth::new(db.clone())?),
+            db,
             transmission: transmission::Transmission::new(&cfg.rpc_url),
             dlna: dlna::Dlna::new(&cfg.dlna_url),
             cfg,
@@ -36,8 +41,9 @@ fn main() -> Result<()> {
     let command = std::env::args().nth(1).unwrap_or_default();
     match command.as_str() {
         "" => return setup::main(),
+        "parola" => return setup::forget_password(),
         "web" | "worker" => {}
-        _ => bail!("Folosire: boxtv (tot ce trebuie, cu pagina de pregătire) sau boxtv web | worker (servicii separate)"),
+        _ => bail!("Folosire: boxtv (tot ce trebuie, cu pagina de pregătire), boxtv parola (o șterge pe cea uitată) sau boxtv web | worker (servicii separate)"),
     }
     let app = App::new(config::Config::load()?)?;
     if command == "web" { web::main(app) } else { worker::main(&app) }

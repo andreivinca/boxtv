@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::params;
 use serde::Deserialize;
 
-use crate::config::GIB;
+use crate::config::{Config, GIB};
 use crate::db::{Db, Media, Settings, now};
 use crate::transmission::{self, Torrent};
 use crate::{App, dlna, imdb, library, media, names, stills};
@@ -273,10 +273,12 @@ fn prepare(app: &App, m: &Media, t: &Torrent, lang: &str, torrents: &[Torrent]) 
         return Ok(false);
     };
     let info = media::probe(&path)?;
-    let choice = media::choose(&info, lang)?;
+    let choice = media::choose(&info, lang, &db.active_tv()?.profile)?;
     let direct = media::can_link(&path, &info, &choice);
     let seconds = info.duration()?;
-    let output = if direct { 0 } else { m.size + (seconds * 30000.0) as i64 };
+    // O imagine recodată poate ieși mai mare decât originalul, de exemplu din AV1 în H.264.
+    let video = if choice.video_args.is_some() { m.size * 2 } else { m.size };
+    let output = if direct { 0 } else { video + (seconds * 30000.0) as i64 };
     let need = output + library::pending(cfg, torrents) + cfg.margin;
     let free = library::disk(&cfg.work)?.0;
     if free < need {
@@ -292,7 +294,7 @@ fn prepare(app: &App, m: &Media, t: &Torrent, lang: &str, torrents: &[Torrent]) 
     }
     db.run("UPDATE media SET progress=0, warning=?2, duration=?3 WHERE id=?1", params![m.id, choice.warning, seconds.round() as i64])?;
     println!("Pregătesc {}", names::label(m));
-    let tmp = JobDir::new(app, m.id)?;
+    let tmp = JobDir::new(&app.cfg, &m.id.to_string())?;
     let (mut out, srt) = (tmp.0.join("video.mp4"), tmp.0.join("sub.srt"));
     if !direct || !choice.subs.is_empty() {
         let args = media::arguments(&path, seconds, &choice, (!direct).then_some(&out), &srt);
@@ -303,7 +305,7 @@ fn prepare(app: &App, m: &Media, t: &Torrent, lang: &str, torrents: &[Torrent]) 
                 let _ = db.run("UPDATE media SET progress=?2 WHERE id=?1", params![m.id, value]);
             }
         };
-        media::convert(&args, seconds, &tmp.0.join("log"), progress, stopping)?;
+        media::convert(&args, seconds, &tmp.0, progress, stopping)?;
     }
     if direct {
         out = path;
@@ -344,11 +346,12 @@ fn publish(db: &Db, id: i64) -> Result<()> {
     Ok(())
 }
 
-struct JobDir(std::path::PathBuf);
+/// Dosar temporar; cele rămase după o oprire bruscă se șterg la pornirea workerului.
+pub struct JobDir(pub PathBuf);
 
 impl JobDir {
-    fn new(app: &App, id: i64) -> Result<Self> {
-        let dir = app.cfg.work.join(format!("boxtv-job-{id}"));
+    pub fn new(cfg: &Config, id: &str) -> Result<Self> {
+        let dir = cfg.work.join(format!("boxtv-job-{id}"));
         fs::create_dir(&dir).context("Nu pot crea dosarul temporar")?;
         Ok(Self(dir))
     }

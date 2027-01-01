@@ -43,10 +43,12 @@ function morph(old, next) {
 // Actualizeaza doar zonele data-live, ca formularele deschise sa nu fie pierdute.
 let refreshing = false;
 async function refresh() {
-  if (refreshing || document.hidden || !$('[data-live=home],[data-live=files],[data-live=series],[data-live=setup]')) return;
+  if (refreshing || document.hidden || !$('[data-live=home],[data-live=files],[data-live=series],[data-live=setup],[data-live=tvs]')) return;
   refreshing = true;
   try {
     const response = await fetch(location.href);
+    // Dispozitivul nu mai e conectat.
+    if (response.status === 401) { location.reload(); return; }
     if (!response.ok) return;
     // Titlul a fost șters sau redenumit.
     if (response.redirected) { location.href = response.url; return; }
@@ -130,9 +132,35 @@ function edit(data) {
 document.addEventListener('change', async event => {
   const select = event.target.closest('[data-change]');
   if (!select) return;
-  const data = new FormData();
-  data.set('value', select.value);
-  try { toast((await post(select.dataset.change, data)).message || 'Salvat'); } catch (e) { toast(e.message); }
+  const box = select.type === 'checkbox', data = new FormData();
+  data.set('value', box ? +select.checked : select.value);
+  try { toast((await post(select.dataset.change, data)).message || 'Salvat'); } catch (e) {
+    toast(e.message);
+    if (box) select.checked = !select.checked;
+  }
+});
+
+// Comenzile gata scrise din pagina unui televizor.
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-fill]');
+  if (button) button.closest('form').elements[button.dataset.fill].value = button.dataset.text;
+});
+
+for (const settings of document.querySelectorAll('[data-save]')) settings.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('button:not([type])', settings), error = $('.error', settings), label = button.textContent;
+  error.textContent = '';
+  button.disabled = true;
+  button.textContent = button.dataset.busy || label;
+  try {
+    const reply = await post(settings.dataset.save, new FormData(settings));
+    if (reply.reload) { location.reload(); return; }
+    if (reply.url) { location.href = reply.url; return; }
+    settings.reset();
+    toast(reply.message || 'Salvat');
+  } catch (e) { error.textContent = e.message; }
+  button.disabled = false;
+  button.textContent = label;
 });
 
 // Lista subtitrărilor: la trecerea cu mouse-ul, la focus sau la atingere.

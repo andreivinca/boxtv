@@ -1,6 +1,6 @@
 //! `boxtv` pornit fără argumente: arată ce lipsește, pornește singur Transmission și ReadyMedia, apoi interfața.
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -8,23 +8,22 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use axum::extract::{ConnectInfo, Form, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::{self, Next};
-use axum::response::{Html, IntoResponse, Response};
+use axum::extract::{Form, Request, State};
+use axum::http::StatusCode;
+use axum::response::{AppendHeaders, Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use minijinja::context;
 use minijinja::value::Serde;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tower::ServiceExt;
 
+use crate::auth::{self, Auth};
 use crate::config::Config;
+use crate::db::Db;
 use crate::managed::{Service, find};
 use crate::web::{self, Failure, Fields, Reply, bad, blocking, field};
 use crate::{App, dlna::Dlna, transmission::Transmission, worker};
@@ -162,36 +161,15 @@ pub fn external(app: &App) -> Reply<Html<String>> {
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Settings {
     folder: Option<PathBuf>,
-    /// Sarea și rezumatul Argon2, în base64.
+    /// Versiunile vechi o țineau aici; acum e în baza de date.
+    #[serde(skip_serializing)]
     password: Option<(String, String)>,
-}
-
-fn random<const N: usize>() -> Result<[u8; N]> {
-    let mut bytes = [0; N];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn digest(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
-    let mut out = [0; 32];
-    argon2::Argon2::default()
-        .hash_password_into(password.as_bytes(), salt, &mut out)
-        .map_err(|e| anyhow::anyhow!("Parola nu poate fi verificată: {e}"))?;
-    Ok(out)
-}
-
-/// Durata nu depinde de poziția primei diferențe.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 struct Setup {
     data: PathBuf,
     settings: Mutex<Settings>,
-    /// Ține loc de parolă până e aleasă una.
-    code: String,
-    /// Ultima parolă corectă, ca Argon2 să nu ruleze la fiecare cerere.
-    known: Mutex<Option<String>>,
+    auth: Arc<Auth>,
     /// Starea programelor pornite de noi.
     services: Mutex<Vec<Check>>,
     ready: OnceLock<Router>,
@@ -201,17 +179,24 @@ type Shared = Arc<Setup>;
 
 impl Setup {
     fn open(data: PathBuf) -> Result<Self> {
-        let settings = match fs::read(data.join("settings.json")) {
+        let mut settings: Settings = match fs::read(data.join("settings.json")) {
             Ok(text) => serde_json::from_slice(&text).context("settings.json este invalid")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
             Err(e) => return Err(e).context("Nu pot citi settings.json"),
         };
-        // 32 de semne, deci fiecare octet dă o alegere uniformă.
-        let code = random::<10>()?.iter().map(|b| b"abcdefghijkmnpqrstuvwxyz23456789"[*b as usize % 32] as char).collect();
-        Ok(Self {
-            data, settings: Mutex::new(settings), code, known: Mutex::default(),
+        let db = Db::open(&data.join("boxtv.db"))?;
+        let old = settings.password.take();
+        if let Some((salt, hash)) = &old && db.users()?.is_empty() {
+            db.set_password("", &auth::stored(salt, hash))?;
+        }
+        let setup = Self {
+            data, auth: Arc::new(Auth::new(db)?), settings: Mutex::new(settings.clone()),
             services: Mutex::default(), ready: OnceLock::new(),
-        })
+        };
+        if old.is_some() {
+            setup.save(&settings)?;
+        }
+        Ok(setup)
     }
 
     fn save(&self, settings: &Settings) -> Result<()> {
@@ -223,47 +208,19 @@ impl Setup {
         Ok(())
     }
 
-    fn accepts(&self, given: &str) -> bool {
-        // Cererile greșite așteaptă la rând, ceea ce încetinește ghicirea parolei.
-        let password = self.settings.lock().unwrap().password.clone();
-        if let Some(known) = self.known.lock().unwrap().as_ref()
-            && password.is_some() && same(known.as_bytes(), given.as_bytes())
-        {
-            return true;
-        }
-        static TURN: Mutex<()> = Mutex::new(());
-        let _turn = TURN.lock().unwrap();
-        let ok = match password {
-            None => same(self.code.as_bytes(), given.as_bytes()),
-            Some((salt, hash)) => {
-                let (Ok(salt), Ok(hash)) = (STANDARD.decode(salt), STANDARD.decode(hash)) else { return false };
-                let ok = digest(given, &salt).is_ok_and(|d| same(&d, &hash));
-                if ok {
-                    *self.known.lock().unwrap() = Some(given.into());
-                }
-                ok
-            }
-        };
-        if !ok {
-            thread::sleep(Duration::from_millis(400));
-        }
-        ok
-    }
-
     fn update(&self, f: &Fields) -> Reply<()> {
         let mut settings = self.settings.lock().unwrap();
         let mut new = settings.clone();
-        if new.password.is_none() {
-            // Fără `field`: spațiile de la capete fac parte din parolă.
-            let password = f.get("password").map_or("", |p| p.as_str());
-            if password.chars().count() < 8 {
-                return Err(bad("Parola trebuie să aibă cel puțin 8 caractere"));
-            }
-            let salt = random::<16>()?;
-            new.password = Some((STANDARD.encode(salt), STANDARD.encode(digest(password, &salt)?)));
+        // Verificăm tot formularul înainte să salvăm ceva.
+        let first = !self.auth.has_password()?;
+        if first {
+            auth::long_enough(auth::secret(f, "password"))?;
         }
         if new.folder.is_none() {
             new.folder = Some(prepare(field(f, "folder")).map_err(|e| bad(format!("{e:#}")))?);
+        }
+        if first {
+            self.auth.first(f)?;
         }
         self.save(&new)?;
         *settings = new;
@@ -279,9 +236,9 @@ impl Setup {
             Some(f) => check("Folderul pentru filme", "bad", format!("{} nu există. E conectat discul?", f.display())),
             None => check("Folderul pentru filme", "todo", "Alege-l mai jos"),
         });
-        all.push(match settings.password {
-            Some(_) => check("Parola", "ok", "Setată"),
-            None => check("Parola", "todo", "Alege-o mai jos"),
+        all.push(match self.auth.has_password() {
+            Ok(true) => check("Parola", "ok", "Setată"),
+            _ => check("Parola", "todo", "Alege-o mai jos"),
         });
         all
     }
@@ -317,50 +274,25 @@ fn prepare(text: &str) -> Result<PathBuf> {
 
 // --- Pagini -----------------------------------------------------------------------
 
-/// Până la alegerea parolei, doar cineva de pe acest calculator intră fără cod.
-/// `Host` trebuie să fie local, altfel un site străin ar putea ajunge aici prin DNS.
-fn local(peer: SocketAddr, headers: &HeaderMap) -> bool {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    let name = host.rsplit_once(':').map_or(host, |(n, _)| n);
-    peer.ip().is_loopback()
-        && matches!(name, "localhost" | "127.0.0.1" | "[::1]")
-        && !["x-forwarded-for", "x-real-ip", "forwarded"].iter().any(|h| headers.contains_key(*h))
-}
-
-fn password(headers: &HeaderMap) -> Option<String> {
-    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, data) = value.split_once(' ')?;
-    let text = String::from_utf8(STANDARD.decode(data.trim()).ok()?).ok()?;
-    scheme.eq_ignore_ascii_case("basic").then(|| text.split_once(':').map(|(_, p)| p.to_string()))?
-}
-
-async fn auth(State(s): State<Shared>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request, next: Next) -> Response {
-    let open = s.settings.lock().unwrap().password.is_none() && local(peer, request.headers());
-    let allowed = open || match password(request.headers()) {
-        Some(given) => blocking(move || Ok(s.accepts(&given))).await.unwrap_or(false),
-        None => false,
-    };
-    if allowed {
-        return next.run(request).await;
-    }
-    let text = "BoxTV cere parola. La prima pornire, parola este codul afișat în terminal.";
-    (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"BoxTV\", charset=\"UTF-8\"")], text).into_response()
-}
-
 async fn page(State(s): State<Shared>) -> Reply<Html<String>> {
     blocking(move || {
         let settings = s.settings.lock().unwrap().clone();
         render(s.checks(), context! {
-            need_folder => settings.folder.is_none(), need_password => settings.password.is_none(),
+            need_folder => settings.folder.is_none(), need_password => !s.auth.has_password()?,
             folder => home()?.join("BoxTV").display().to_string(),
         })
     })
     .await
 }
 
-async fn save(State(s): State<Shared>, Form(f): Form<Fields>) -> Reply<Json<Value>> {
-    blocking(move || s.update(&f)).await?;
-    Ok(Json(json!({})))
+async fn save(State(s): State<Shared>, Form(f): Form<Fields>) -> Reply<Response> {
+    blocking(move || {
+        let first = !s.auth.has_password()?;
+        s.update(&f)?;
+        let cookie = if first { Some(s.auth.remember_only("")?) } else { None };
+        Ok((cookie.map(AppendHeaders), Json(json!({}))).into_response())
+    })
+    .await
 }
 
 /// Până când totul e gata, orice pagină este „Pregătire”; apoi răspunde aplicația.
@@ -379,13 +311,13 @@ async fn rest(State(s): State<Shared>, request: Request) -> Response {
 }
 
 fn router(s: Shared) -> Router {
-    Router::new()
+    let access = s.auth.clone();
+    let pages = Router::new()
         .route("/pregatire", get(page))
         .route("/api/setup", post(save))
         .fallback(rest)
-        .layer(middleware::from_fn(web::guard))
-        .layer(middleware::from_fn_with_state(s.clone(), auth))
-        .with_state(s)
+        .with_state(s);
+    auth::protect(access, pages)
 }
 
 // --- Pornire ----------------------------------------------------------------------
@@ -435,15 +367,29 @@ fn supervise(s: &Setup, transmission: &mut Service, dlna: &mut Service) -> Resul
     }
     let ok = checks.iter().all(|c| c.state == "ok");
     *s.services.lock().unwrap() = checks;
+    let has_password = s.auth.has_password()?;
     let tools = tools().iter().all(|c| c.state != "missing");
-    Ok(cfg.filter(|_| ok && tools && settings.password.is_some()))
+    Ok(cfg.filter(|_| ok && tools && has_password))
+}
+
+fn data_dir() -> Result<PathBuf> {
+    Ok(match std::env::var_os("BOXTV_DATA") {
+        Some(d) => PathBuf::from(d),
+        None => std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map_or(home()?.join(".local/share"), PathBuf::from).join("boxtv"),
+    })
+}
+
+/// `boxtv parola`, pentru cine a uitat-o.
+pub fn forget_password() -> Result<()> {
+    let path = std::env::var_os("BOXTV_DB").map_or(data_dir()?.join("boxtv.db"), PathBuf::from);
+    ensure!(path.is_file(), "Nu găsesc {}", path.display());
+    Db::open(&path)?.forget_passwords()?;
+    println!("Parola a fost ștearsă. Repornește BoxTV și alege alta de pe acest calculator sau cu codul afișat la pornire.");
+    Ok(())
 }
 
 pub fn main() -> Result<()> {
-    let data = match std::env::var_os("BOXTV_DATA") {
-        Some(d) => PathBuf::from(d),
-        None => std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()).map_or(home()?.join(".local/share"), PathBuf::from).join("boxtv"),
-    };
+    let data = data_dir()?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&data)?;
     let data = data.canonicalize()?;
     let guard = File::create(data.join("boxtv.lock"))?;
@@ -462,8 +408,8 @@ pub fn main() -> Result<()> {
     if let Some(ip) = lan_address().filter(|_| shared) {
         println!("Din rețea: http://{ip}:{port}");
     }
-    if shared && s.settings.lock().unwrap().password.is_none() {
-        println!("Până alegi o parolă, de pe alt calculator intri cu codul: {}", s.code);
+    if shared && !s.auth.has_password()? {
+        println!("Până alegi o parolă, de pe alt calculator intri cu codul: {}", s.auth.code);
     }
     worker::watch_signals()?;
     let service = router(s.clone()).into_make_service_with_connect_info::<SocketAddr>();
@@ -526,35 +472,31 @@ mod tests {
     }
 
     #[test]
-    fn access_before_and_after_the_password() {
+    fn first_choices_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let s = Setup::open(dir.path().into()).unwrap();
-        assert!(s.accepts(&s.code) && !s.accepts(""));
         let folder = dir.path().join("filme");
         let form = |p: &str| Fields::from([("folder".into(), folder.display().to_string()), ("password".into(), p.into())]);
         assert!(s.update(&form("scurt")).is_err() && !folder.exists());
+        assert!(s.update(&[("folder".into(), "relativ".into()), ("password".into(), "parola lunga".into())].into()).is_err());
+        assert!(!s.auth.has_password().unwrap());
         s.update(&form("parola lunga")).ok().unwrap();
         assert!(folder.join("TV").is_dir());
-        assert!(s.accepts("parola lunga") && s.accepts("parola lunga") && !s.accepts(&s.code) && !s.accepts("parola lung"));
         // A doua salvare nu poate schimba parola.
         s.update(&form("alta parola")).ok().unwrap();
         let again = Setup::open(dir.path().into()).unwrap();
-        assert!(again.accepts("parola lunga") && !again.accepts("alta parola"));
-        assert_eq!(dir.path().join("settings.json").metadata().unwrap().mode() & 0o777, 0o600);
+        assert!(again.auth.accepts("x", "parola lunga").unwrap().is_some() && again.settings.lock().unwrap().folder.is_some());
+        assert!(!fs::read_to_string(dir.path().join("settings.json")).unwrap().contains("password"));
     }
 
     #[test]
-    fn only_this_computer_enters_without_a_code() {
-        let ask = |peer: &str, host: &str, extra: Option<&'static str>| {
-            let mut h = HeaderMap::new();
-            h.insert(header::HOST, host.parse().unwrap());
-            if let Some(e) = extra { h.insert(e, "1.2.3.4".parse().unwrap()); }
-            local(peer.parse().unwrap(), &h)
-        };
-        assert!(ask("127.0.0.1:5", "localhost:8790", None) && ask("[::1]:5", "[::1]:8790", None));
-        assert!(!ask("192.168.1.5:5", "localhost:8790", None));
-        assert!(!ask("127.0.0.1:5", "rau.example:8790", None));
-        assert!(!ask("127.0.0.1:5", "localhost", Some("x-forwarded-for")));
+    fn old_password_moves_to_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"folder": "/x", "password": ["c2FyZQ==", "cmV6dW1hdA=="]}"#).unwrap();
+        let s = Setup::open(dir.path().into()).unwrap();
+        assert!(s.auth.has_password().unwrap() && s.settings.lock().unwrap().folder.is_some());
+        assert!(!fs::read_to_string(path).unwrap().contains("password"));
     }
 
     #[test]

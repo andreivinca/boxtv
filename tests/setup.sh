@@ -66,6 +66,16 @@ me=(-u 'ana:o parolă bună')
 until_ok "pornesc Transmission și ReadyMedia, apoi interfața" bash -c "curl -fsS -u 'ana:o parolă bună' $ui/ | grep -q 'href=\"/adauga\"'"
 check "Pregătire rămâne disponibilă, cu tot gata" bash -c "curl -fsS -u 'ana:o parolă bună' $ui/pregatire | grep -q 'Totul e pregătit'"
 
+echo "== Schimbarea parolei"
+change() { code -u "ana:$1" -H 'X-BoxTV: 1' --data-urlencode "current=$2" --data-urlencode "password=$3" --data-urlencode "again=$3" $ui/api/settings/password; }
+check "pagina are formularul" bash -c "curl -fsS -u 'ana:o parolă bună' $ui/setari/securitate | grep -q 'name=\"again\"'"
+check "parola actuală greșită e refuzată" test "$(change 'o parolă bună' gresita 'altă parolă')" = 403
+check "parola se schimbă" test "$(change 'o parolă bună' 'o parolă bună' 'altă parolă')" = 200
+check "cea veche nu mai merge" test "$(code "${me[@]}" $ui/)" = 401
+check "se schimbă la loc" test "$(change 'altă parolă' 'altă parolă' 'o parolă bună')" = 200
+
+check "parola nu e în settings.json" bash -c "! grep -q password /home/ana/.local/share/boxtv/settings.json"
+
 echo "== Primul film"
 f="/home/ana/Filmele mele"
 as mkdir -p "$f/.descarcari/complete"

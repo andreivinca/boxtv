@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% block title %}Intră · BoxTV{% endblock %}
+{% block body %}class="login"{% endblock %}
+{% block main %}
+<form data-save="/api/login">
+  <img src="/static/icon.svg" alt="" width="44" height="44">
+  <h1>BoxTV</h1>
+  {% if named %}<input name="username" placeholder="Utilizator" aria-label="Utilizator" required autocomplete="username" autocapitalize="none" spellcheck="false" autofocus>{% endif %}
+  {% set label = "Codul afișat în terminal" if code else "Parola" %}
+  <input name="password" type="{{ 'text' if code else 'password' }}" placeholder="{{ label }}" aria-label="{{ label }}" required autocomplete="{{ 'off' if code else 'current-password' }}" autocapitalize="none" {{ "autofocus" if not named }}>
+  <p class="error" role="alert"></p>
+  <button class="primary">Intră</button>
+</form>
+{% endblock %}

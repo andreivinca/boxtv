@@ -1,0 +1,31 @@
+{% extends "settings.html" %}
+{% macro formats(kind, list, chosen) %}<div class="chips">{% for code, name in list %}<label><input type="checkbox" name="{{ kind }}.{{ code }}" {{ "checked" if code in chosen }}>{{ name }}</label>{% endfor %}</div>{% endmacro %}
+{% macro command(name, list, value) %}<textarea name="{{ name }}" rows="3" maxlength="1000" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Fără conversie">{{ value }}</textarea></label>
+  <div class="fills">{% for title, text in list %}<button type="button" data-fill="{{ name }}" data-text="{{ text }}">{{ title }}</button>{% endfor %}</div>{% endmacro %}
+{% block pane %}
+<form data-save="/api/tv/{{ tv.id or 'nou' }}">
+<div class="panel">
+  <label>Numele televizorului <input name="name" value="{{ tv.name }}" required maxlength="60" autocomplete="off" placeholder="Samsung din dormitor"></label>
+  <p class="hint">Formatele acceptate le găsești în manual, la „Formate video acceptate”.</p>
+</div>
+<div class="panel">
+  <h2>Imagine</h2>
+  <p class="soft">Bifează ce redă televizorul din fișiere MP4. Restul are nevoie de conversie.</p>
+  {{ formats("video", VIDEO, tv.video) }}
+  <label>Rezoluție maximă <select name="height">{% for h, w, name in SIZES %}<option value="{{ h }}" {{ "selected" if h == tv.height }}>{{ name }}</option>{% endfor %}</select></label>
+  <label class="check"><input type="checkbox" name="hdr" {{ "checked" if tv.hdr }}><span>HDR<small>Fără el, culorile se trec la SDR în timpul conversiei.</small></span></label>
+  <label class="check"><input type="checkbox" name="dolby_vision" {{ "checked" if tv.dolby_vision }}><span>Dolby Vision<small>Contează la filmele fără strat HDR10 (profilul 5), care nu pot fi convertite.</small></span></label>
+  <label>Comanda de conversie, pentru ce nu e acceptat {{ command("video_command", VIDEO_COMMANDS, tv.video_command) }}
+  <p class="hint">Doar opțiuni FFmpeg, fără fișiere. Micșorarea și trecerea la SDR se adaugă singure. Un film 4K poate dura ore pe un procesor slab. Fără comandă, titlurile neacceptate apar cu „Necesită atenție”.</p>
+</div>
+<div class="panel">
+  <h2>Sunet</h2>
+  <p class="soft">Ce e bifat se copiază neschimbat, restul se convertește.</p>
+  {{ formats("audio", AUDIO, tv.audio) }}
+  <label>Canale <select name="channels"><option value="2">Stereo</option><option value="6" {{ "selected" if tv.channels == 6 }}>Până la 5.1</option></select></label>
+  <label>Comanda de conversie {{ command("audio_command", AUDIO_COMMANDS, tv.audio_command) }}
+</div>
+<p class="error" role="alert"></p>
+<button class="primary wide-button" data-busy="Încerc comenzile…">Salvează</button>
+</form>
+{% endblock %}

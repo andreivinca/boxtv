@@ -24,7 +24,11 @@ Deschide http://localhost:8790. Pagina „Pregătire” îți arată ce lipseșt
 | Alpine | `doas apk add ffmpeg transmission-daemon minidlna curl gzip` |
 | Fedora, openSUSE Tumbleweed | au nevoie și de un depozit cu codecuri; comanda completă e în pagină |
 
-Nu apare pe televizor? Permite în firewall porturile TCP 8790 și 8792 și UDP 1900, din rețeaua locală. Ai uitat parola? Oprește BoxTV, pune `"password": null` în `~/.local/share/boxtv/settings.json` și pornește-l din nou.
+Nu apare pe televizor? Permite în firewall porturile TCP 8790 și 8792 și UDP 1900, din rețeaua locală. Ai uitat parola? Rulează `boxtv parola` și repornește BoxTV, apoi alege alta.
+
+## Televizorul tău
+
+Din rotița din dreapta sus alegi televizorul pentru care se pregătesc filmele. Ai trei profiluri de pornire (Philips 4K, singurul testat pe televizorul real, un 4K obișnuit și un Full HD) și poți adăuga altele: bifezi formatele redate, iar pentru rest scrii sau alegi comanda FFmpeg de conversie. Comenzile sunt încercate la salvare. Tot acolo schimbi parola și alegi dacă originalele se șterg după conversie.
 
 Scris în Rust; din surse se instalează cu `cargo install --git https://github.com/andreivinca/boxtv`. Detalii în [docs.md](docs.md).
 

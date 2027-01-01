@@ -1,4 +1,4 @@
-# Proxy autentificat pentru rețeaua locală. Folosește utilizatorul și parola Transmission.
+# Proxy pentru rețeaua locală. Parola o cere BoxTV.
 name: boxtv
 services:
   proxy:
@@ -7,4 +7,3 @@ services:
     network_mode: host # aplicația ascultă doar pe 127.0.0.1
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ${HOME}/media/transmission.htpasswd:/etc/nginx/boxtv.htpasswd:ro
