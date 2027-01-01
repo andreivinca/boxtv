@@ -6,6 +6,26 @@ BoxTV descarcă fișierele cu Transmission, le pregătește pentru TV cu tot cu 
 
 ![Pagina unui serial în BoxTV](docs/boxtv.jpg)
 
+## Instalare (Linux)
+
+Ai nevoie de [Rust](https://rustup.rs) și de un compilator C, apoi:
+
+```sh
+cargo install --git https://github.com/andreivinca/boxtv
+boxtv
+```
+
+Deschide http://localhost:8790. Pagina „Pregătire” îți arată ce lipsește și comanda de instalare pentru sistemul tău, apoi alegi folderul și parola. BoxTV pornește singur Transmission și ReadyMedia, fără root.
+
+| Sistem | Comanda |
+| --- | --- |
+| Ubuntu, Debian, Mint | `sudo apt update && sudo apt install ffmpeg transmission-daemon minidlna curl gzip` |
+| Arch, Manjaro | `sudo pacman -Syu --needed ffmpeg transmission-cli minidlna curl gzip` |
+| Alpine | `doas apk add ffmpeg transmission-daemon minidlna curl gzip` |
+| Fedora, openSUSE Tumbleweed | au nevoie și de un depozit cu codecuri; comanda completă e în pagină |
+
+Nu apare pe televizor? Permite în firewall porturile TCP 8790 și 8792 și UDP 1900, din rețeaua locală. Ai uitat parola? Oprește BoxTV, pune `"password": null` în `~/.local/share/boxtv/settings.json` și pornește-l din nou.
+
 Scris în Rust. Detalii în [docs.md](docs.md).
 
 Information courtesy of IMDb (https://www.imdb.com). Used with permission.

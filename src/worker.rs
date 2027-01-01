@@ -23,13 +23,13 @@ struct Published {
 }
 type History = HashMap<String, Published>;
 
-static STOP: AtomicBool = AtomicBool::new(false);
+pub static STOP: AtomicBool = AtomicBool::new(false);
 
-fn stopping() -> bool {
+pub fn stopping() -> bool {
     STOP.load(Ordering::Relaxed)
 }
 
-fn pause(seconds: u64) {
+pub fn pause(seconds: u64) {
     for _ in 0..seconds * 5 {
         if stopping() {
             return;
@@ -532,7 +532,7 @@ fn ratings_loop(app: &App) {
     }
 }
 
-fn watch_signals() -> Result<()> {
+pub fn watch_signals() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut term = {
         let _guard = runtime.enter();
@@ -548,12 +548,16 @@ fn watch_signals() -> Result<()> {
 }
 
 pub fn main(app: &App) -> Result<()> {
+    watch_signals()?;
+    run(app)
+}
+
+pub fn run(app: &App) -> Result<()> {
     let guard = fs::File::create(app.cfg.db.with_extension("worker.lock"))?;
     if guard.try_lock().is_err() {
         bail!("Rulează deja un worker BoxTV");
     }
     fs::create_dir_all(&app.cfg.work)?;
-    watch_signals()?;
     for entry in fs::read_dir(&app.cfg.work)?.flatten() {
         if entry.file_name().to_string_lossy().starts_with("boxtv-job-") {
             fs::remove_dir_all(entry.path())?;

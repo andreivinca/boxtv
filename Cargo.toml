@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1.0.105"
+argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
 libc = "0.2.192"
@@ -16,6 +17,7 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "net", "signal", "macros"] }
+tower = { version = "0.5.3", features = ["util"] }
 ureq = { version = "3.6.1", default-features = false }
 
 [dev-dependencies]

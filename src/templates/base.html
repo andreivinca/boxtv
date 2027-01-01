@@ -13,17 +13,17 @@
 <body>
 <header>
   <a class="brand" href="/"><img src="/static/icon.svg" alt="" width="26" height="26">BoxTV</a>
-  <nav>
+  {% if not setup %}<nav>
     <a href="/" {% if path == "/" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24"><path d="M4 11.500 12 5l8 6.500V20h-5.500v-5h-5v5H4z"/></svg>Acasă</a>
     <a href="/adauga" {% if path == "/adauga" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Adaugă</a>
   </nav>
   <div class="disk {{ 'low' if low }}" data-live="disk" title="{{ free|size }} liberi din {{ total|size }}">
     <span>{{ free|size }} liberi</span><i><b style="width:{{ used|width }}"></b></i>
-  </div>
+  </div>{% endif %}
 </header>
 <main>
   <div data-live="notes">
-    {% for kind, text in notes %}<p class="note {{ kind }}" role="status">{{ text }}</p>{% endfor %}
+    {% for kind, text in notes %}<p class="note {{ kind }}" role="status">{{ text }}{% if kind == "bad" %} <a href="/pregatire">Vezi ce lipsește</a>{% endif %}</p>{% endfor %}
   </div>
   {% block main %}{% endblock %}
 </main>

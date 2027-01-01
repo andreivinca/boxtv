@@ -3,8 +3,10 @@ mod db;
 mod dlna;
 mod imdb;
 mod library;
+mod managed;
 mod media;
 mod names;
+mod setup;
 mod stills;
 mod transmission;
 mod web;
@@ -32,8 +34,10 @@ impl App {
 
 fn main() -> Result<()> {
     let command = std::env::args().nth(1).unwrap_or_default();
-    if !matches!(command.as_str(), "web" | "worker") {
-        bail!("Folosire: boxtv web | worker");
+    match command.as_str() {
+        "" => return setup::main(),
+        "web" | "worker" => {}
+        _ => bail!("Folosire: boxtv (tot ce trebuie, cu pagina de pregătire) sau boxtv web | worker (servicii separate)"),
     }
     let app = App::new(config::Config::load()?)?;
     if command == "web" { web::main(app) } else { worker::main(&app) }

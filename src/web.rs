@@ -23,10 +23,10 @@ use crate::worker::play_order;
 use crate::{App, library, media, names, stills};
 
 const MAX_TORRENT: usize = 10 << 20;
-type Shared = Arc<App>;
-type Fields = HashMap<String, String>;
+pub type Shared = Arc<App>;
+pub type Fields = HashMap<String, String>;
 
-struct Failure(StatusCode, String);
+pub struct Failure(pub StatusCode, pub String);
 
 impl From<anyhow::Error> for Failure {
     fn from(e: anyhow::Error) -> Self {
@@ -40,9 +40,9 @@ impl IntoResponse for Failure {
     }
 }
 
-type Reply<T> = Result<T, Failure>;
+pub type Reply<T> = Result<T, Failure>;
 
-fn bad(text: impl Into<String>) -> Failure {
+pub fn bad(text: impl Into<String>) -> Failure {
     Failure(StatusCode::BAD_REQUEST, text.into())
 }
 
@@ -51,7 +51,7 @@ fn missing(text: &str) -> Failure {
 }
 
 /// Fișierele, SQLite și RPC sunt blocante, deci nu rulează pe firele async.
-async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Reply<T> + Send + 'static) -> Reply<T> {
+pub async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Reply<T> + Send + 'static) -> Reply<T> {
     tokio::task::spawn_blocking(job)
         .await
         .unwrap_or_else(|_| Err(Failure(StatusCode::INTERNAL_SERVER_ERROR, "Eroare internă".into())))
@@ -100,7 +100,7 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
     macro_rules! add {
         ($($name:literal),*) => { $(env.add_template($name, include_str!(concat!("templates/", $name))).unwrap();)* };
     }
-    add!("base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html");
+    add!("base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html");
     env.add_filter("size", size);
     env.add_filter("eta", eta);
     env.add_filter("rating", |r: f64| format!("{r:.1}").replace('.', ","));
@@ -245,6 +245,14 @@ fn page(app: &App, name: &str, path: &str, error: &str, data: minijinja::Value) 
     Ok(Html(html.map_err(|e| anyhow::anyhow!("Șablon {name}: {e:#}"))?))
 }
 
+/// Pagina „Pregătire” nu are nevoie de bază de date sau de folderul cu filme.
+pub fn setup_page(data: minijinja::Value) -> Reply<Html<String>> {
+    let html = TEMPLATES
+        .get_template("setup.html")
+        .and_then(|t| t.render(context! { ..data, ..context! { setup => true, asset => ASSET.as_str() } }));
+    Ok(Html(html.map_err(|e| anyhow::anyhow!("Șablon setup.html: {e:#}"))?))
+}
+
 fn live(app: &App) -> (Vec<Torrent>, String) {
     app.transmission.torrents().map_or_else(|e| (vec![], format!("{e:#}")), |t| (t, String::new()))
 }
@@ -383,7 +391,7 @@ static MAGNET: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
-fn field<'a>(f: &'a Fields, key: &str) -> &'a str {
+pub fn field<'a>(f: &'a Fields, key: &str) -> &'a str {
     f.get(key).map_or("", |v| v.trim())
 }
 
@@ -561,7 +569,7 @@ async fn upload(State(app): State<Shared>, mut form: Multipart) -> Reply<Json<Va
 }
 
 /// Antetul propriu nu poate fi trimis de alt site fără CORS, deci oprește cererile falsificate.
-async fn guard(request: Request, next: Next) -> Response {
+pub async fn guard(request: Request, next: Next) -> Response {
     let read_only = matches!(*request.method(), Method::GET | Method::HEAD);
     if !read_only && request.headers().get("x-boxtv").is_none_or(|v| v != "1") {
         return Failure(StatusCode::FORBIDDEN, "Cerere respinsă".into()).into_response();
@@ -591,7 +599,7 @@ async fn still(State(app): State<Shared>, Path((hash, index)): Path<(String, i64
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=86400")], image).into_response())
 }
 
-async fn asset(uri: Uri) -> Response {
+pub async fn asset(uri: Uri) -> Response {
     let (kind, body): (_, &'static [u8]) = match uri.path() {
         "/static/app.js" => ("text/javascript; charset=utf-8", JS.as_bytes()),
         "/static/style.css" => ("text/css; charset=utf-8", CSS.as_bytes()),
@@ -616,6 +624,7 @@ pub fn router(app: Shared) -> Router {
         .route("/adauga", get(|State(app): State<Shared>| {
             blocking(move || page(&app, "add.html", "/adauga", "", context! {}))
         }))
+        .route("/pregatire", get(|State(app): State<Shared>| blocking(move || crate::setup::external(&app))))
         .route("/biblioteca", get(|| async { Redirect::permanent("/") }))
         .route("/serial/{title}", get(|State(app): State<Shared>, Path(title): Path<String>| {
             blocking(move || series(&app, &title))

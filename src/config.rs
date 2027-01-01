@@ -6,6 +6,9 @@ use anyhow::{Context, Result};
 
 pub const GIB: i64 = 1 << 30;
 pub const WARN_FREE: i64 = 30 * GIB;
+/// Porturile programelor pornite de BoxTV; diferă de cele obișnuite, ca să nu se bată cu servicii existente.
+pub const RPC_PORT: u16 = 8791;
+pub const DLNA_PORT: u16 = 8792;
 
 #[derive(Clone)]
 pub struct Config {
@@ -46,9 +49,31 @@ impl Config {
         cfg.rpc_root = var("BOXTV_RPC_ROOT", "/downloads").into();
         cfg.dlna_url = var("BOXTV_DLNA", &cfg.dlna_url).trim_end_matches('/').into();
         cfg.listen = var("BOXTV_LISTEN", &cfg.listen);
-        cfg.margin = var("BOXTV_MARGIN_GIB", "20").parse::<i64>().context("BOXTV_MARGIN_GIB invalid")? * GIB;
-        cfg.imdb_url = var("BOXTV_IMDB", &cfg.imdb_url);
-        Ok(cfg)
+        cfg.common()
+    }
+
+    fn common(mut self) -> Result<Self> {
+        self.margin = var("BOXTV_MARGIN_GIB", "20").parse::<i64>().context("BOXTV_MARGIN_GIB invalid")? * GIB;
+        self.imdb_url = var("BOXTV_IMDB", &self.imdb_url);
+        Ok(self)
+    }
+
+    /// Instalarea simplă: `folder` conține `TV`, iar restul stă în dosare ascunse de pe același disc.
+    pub fn standalone(folder: &Path, data: &Path) -> Result<Self> {
+        let downloads = folder.join(".descarcari");
+        Self {
+            complete: downloads.join("complete"),
+            incomplete: downloads.join("incomplete"),
+            library: folder.join("TV"),
+            rpc_root: downloads.clone(),
+            downloads,
+            work: folder.join(".lucru"),
+            db: data.join("boxtv.db"),
+            rpc_url: format!("http://127.0.0.1:{RPC_PORT}/transmission/rpc"),
+            dlna_url: format!("http://127.0.0.1:{DLNA_PORT}"),
+            ..Self::at(folder)
+        }
+        .common()
     }
 
     pub fn at(media: &Path) -> Self {

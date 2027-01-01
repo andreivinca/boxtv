@@ -103,6 +103,8 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 | Comandă | Efect |
 | --- | --- |
 | `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola Transmission. |
+| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission și ReadyMedia pornite de BoxTV, parolă proprie. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
+| `tests/setup.sh debian`, `tests/setup.sh arch` | Instalarea de la zero într-un container curat, cu comanda afișată în pagină. |
 | `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |
 | `deploy/dlna-library.sh on` | Pe TV rămâne doar biblioteca pregătită. De rulat după verificarea pe Philips; `off` revine. |
 | `deploy/rollback.sh` | Oprește BoxTV și reactivează automatizarea veche. |

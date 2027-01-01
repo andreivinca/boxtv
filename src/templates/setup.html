@@ -1,0 +1,46 @@
+{% extends "base.html" %}{% block title %}Pregătire · BoxTV{% endblock %}
+{% macro command(text) %}<div class="command"><code>{{ text }}</code><button type="button" data-copy>Copiază</button></div>{% endmacro %}
+{% block main %}
+<div class="narrow">
+<h1>{{ "Totul e pregătit" if done else "Pregătire" }}</h1>
+<ul class="checks" data-live="setup">
+{% for c in checks %}
+  <li class="{{ c.state }}">
+    {% if c.state == "busy" %}<i class="spin"></i>
+    {% elif c.state == "ok" %}<svg viewBox="0 0 24 24"><path d="m5 12.500 4.500 4.500L19 7.500"/></svg>
+    {% elif c.state == "warn" %}<svg viewBox="0 0 24 24"><path d="M12 6v7M12 17.500v.1"/></svg>
+    {% elif c.state == "todo" %}<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.500"/></svg>
+    {% else %}<svg viewBox="0 0 24 24"><path d="M6.500 6.500l11 11M17.500 6.500l-11 11"/></svg>{% endif %}
+    <div><strong>{{ c.name }}</strong><p>{{ c.text }}</p></div>
+  </li>
+{% endfor %}
+</ul>
+<div data-live="commands">
+{% if install %}
+<div class="panel">
+  <h2>Instalează ce lipsește</h2>
+  {% if system %}<p class="soft">Rulează în terminal, pe calculatorul cu BoxTV ({{ system.name }}):</p>
+  {{ command(system.command) }}
+  {% if system.note %}<p class="hint">{{ system.note }}</p>{% endif %}
+  {% if system.after %}{{ command(system.after) }}{% endif %}
+  {% else %}<p class="soft">Alege comanda pentru sistemul tău și rulează-o în terminal, pe calculatorul cu BoxTV.</p>{% endif %}
+  <details class="others" {{ "open" if not system }}><summary>Alte sisteme</summary>
+  {% for s in systems %}{% if not system or s.name != system.name %}<h3>{{ s.name }}</h3>{{ command(s.command) }}{% endif %}{% endfor %}
+  </details>
+  <p class="hint">Pagina se actualizează singură după instalare.</p>
+</div>
+{% endif %}
+</div>
+{% if need_folder or need_password %}
+<form id="setup" class="panel">
+  <h2>Alege folderul și parola</h2>
+  {% if need_folder %}<label>Folderul pentru filme <input name="folder" value="{{ folder }}" required autocomplete="off" spellcheck="false"></label>{% endif %}
+  {% if need_password %}<label>Parola pentru BoxTV <input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+  <p class="hint">Cel puțin 8 caractere. După salvare, browserul ți-o cere; la utilizator poți scrie orice.</p>{% endif %}
+  <p class="error" role="alert"></p>
+  <button class="primary wide-button">Salvează</button>
+</form>
+{% endif %}
+{% if done %}<a class="button" href="/">Deschide BoxTV</a>{% endif %}
+</div>
+{% endblock %}

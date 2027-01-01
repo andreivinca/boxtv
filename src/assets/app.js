@@ -24,7 +24,7 @@ async function post(url, data = new FormData()) {
 function morph(old, next) {
   if (old.isEqualNode(next)) return;
   if (old.nodeType !== Node.ELEMENT_NODE) { old.data = next.data; return; }
-  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name)) old.removeAttribute(name);
+  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name) && !(name === 'open' && old.nodeName === 'DETAILS')) old.removeAttribute(name);
   for (const { name, value } of next.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
   const key = node => node?.dataset?.key;
   [...next.childNodes].forEach((child, i) => {
@@ -43,7 +43,7 @@ function morph(old, next) {
 // Actualizeaza doar zonele data-live, ca formularele deschise sa nu fie pierdute.
 let refreshing = false;
 async function refresh() {
-  if (refreshing || document.hidden || !$('[data-live=home],[data-live=files],[data-live=series]')) return;
+  if (refreshing || document.hidden || !$('[data-live=home],[data-live=files],[data-live=series],[data-live=setup]')) return;
   refreshing = true;
   try {
     const response = await fetch(location.href);
@@ -51,10 +51,12 @@ async function refresh() {
     // Titlul a fost șters sau redenumit.
     if (response.redirected) { location.href = response.url; return; }
     const fresh = new DOMParser().parseFromString(await response.text(), 'text/html');
+    // Pregătirea s-a încheiat.
+    if ($('[data-live=setup]') && !$('[data-live=setup]', fresh)) { location.href = '/'; return; }
     for (const area of document.querySelectorAll('[data-live]')) {
       const next = $(`[data-live=${area.dataset.live}]`, fresh);
       // Un meniu deschis nu trebuie să se închidă singur.
-      if (!next || next.innerHTML === area.innerHTML || $('details[open]', area)) continue;
+      if (!next || next.innerHTML === area.innerHTML || $('.menu[open]', area)) continue;
       morph(area, next);
     }
     // Setarile apar doar dupa ce torrentul are metadate.
@@ -200,3 +202,26 @@ if (add) {
     else if (/^magnet:/i.test(text)) add.magnet.value = text;
   });
 }
+
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-copy]');
+  if (!button) return;
+  const code = button.parentElement.querySelector('code');
+  getSelection().selectAllChildren(code);
+  // Fără HTTPS, navigator.clipboard lipsește.
+  const done = await navigator.clipboard?.writeText(code.textContent).then(() => true, () => false) || document.execCommand('copy');
+  toast(done ? 'Comanda a fost copiată' : 'Comanda e selectată. Copiaz-o cu Ctrl+C.');
+});
+
+const setup = $('#setup');
+if (setup) setup.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = $('button', setup), error = $('.error', setup);
+  error.textContent = '';
+  button.disabled = true;
+  try {
+    await post('/api/setup', new FormData(setup));
+    location.reload();
+  } catch (e) { error.textContent = e.message; }
+  button.disabled = false;
+});

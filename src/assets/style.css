@@ -151,6 +151,21 @@ textarea { resize: vertical; overflow-wrap: anywhere; }
 .wide { display: none; color: var(--soft); font-size: .87rem; margin: -10px 0 18px; }
 .soft { color: var(--soft); }
 
+.checks { margin-bottom: 18px; border-radius: 20px; background: var(--raised); }
+.checks li { display: flex; align-items: flex-start; gap: 14px; padding: 14px 22px; }
+.checks li + li { border-top: 1px solid var(--line); }
+.checks div { min-width: 0; } .checks strong { font-weight: 600; }
+.checks p { color: var(--soft); font-size: .9rem; overflow-wrap: anywhere; }
+.checks svg, .checks .spin { width: 20px; height: 20px; margin-top: 2px; } .checks svg { color: #8fd18b; stroke-width: 2.4; }
+.checks .missing svg, .checks .bad svg, .checks .bad p { color: var(--bad); } .checks .warn svg, .checks .warn p { color: var(--accent); }
+.checks .todo svg { color: var(--soft); stroke-width: 1.8; }
+.command { display: flex; align-items: center; gap: 12px; margin: 10px 0 4px; padding: 10px 10px 10px 16px; border-radius: 12px; background: var(--bg); }
+.command code { flex: 1; min-width: 0; font: .87rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; }
+.panel h2 + p { margin-top: -8px; } .panel h3 { margin: 18px 0 0; font-size: .94rem; font-weight: 600; }
+.others { margin-top: 18px; } .others summary { color: var(--soft); cursor: pointer; font-weight: 550; }
+.hint { color: var(--soft); font-size: .87rem; margin-top: 10px; } form .hint { margin: -8px 0 16px; }
+.note a { color: inherit; font-weight: 600; }
+
 dialog { width: min(460px, calc(100vw - 28px)); padding: 26px; color: var(--text); background: #202226; border: 0; border-radius: 22px; box-shadow: 0 30px 90px rgb(0 0 0 / .6); }
 dialog::backdrop { background: rgb(5 6 7 / .72); }
 dialog h2 { margin-bottom: 12px; }
