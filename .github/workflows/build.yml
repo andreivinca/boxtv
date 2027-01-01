@@ -1,0 +1,76 @@
+# La fiecare push: teste și executabile statice. La un tag v*: și o versiune nouă la Releases.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cargo test --locked
+
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compilează static
+        run: |
+          mkdir -p target/musl
+          docker run --rm -v "$PWD:/src:ro" -v "$PWD/target/musl:/build" rust:1-alpine sh -c \
+            'apk add -q musl-dev && cargo build --release --locked --manifest-path /src/Cargo.toml --target-dir /build'
+      - name: Instalare de la zero pe Debian
+        run: BOXTV_BIN=target/musl/release/boxtv tests/setup.sh debian
+      - name: Împachetează
+        run: |
+          mkdir dist
+          cp target/musl/release/boxtv LICENSE README.md dist/
+          tar -C dist --owner=0 --group=0 -czf "boxtv-linux-${{ matrix.arch }}.tar.gz" boxtv LICENSE README.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: boxtv-linux-${{ matrix.arch }}
+          path: boxtv-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Tagul trebuie să fie versiunea din Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+          path: files
+      - name: Publică
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum *.tar.gz > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "BoxTV ${GITHUB_REF_NAME#v}" --generate-notes *.tar.gz SHA256SUMS

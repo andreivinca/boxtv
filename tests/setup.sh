@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Instalarea de la zero, într-un container curat: pagina „Pregătire”, comanda afișată de ea, apoi primul torrent.
 # tests/setup.sh debian | arch   (debian compilează în container, ca să verifice și sistemele mai vechi)
+# BOXTV_BIN=cale folosește un executabil gata făcut.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 which=${1:-debian}
 if [[ $which != --inside ]]; then
   case $which in
     debian) image=rust:1-trixie ;;
-    arch) image=archlinux:latest; cargo build -q --release ;;
+    arch) image=archlinux:latest; [[ ${BOXTV_BIN:-} ]] || cargo build -q --release ;;
     *) echo "Folosire: tests/setup.sh debian | arch"; exit 2 ;;
   esac
-  mkdir -p target/setup
-  exec docker run --rm --init --name "boxtv-setup-$which" -v "$PWD:/src:ro" -v "$PWD/target/setup:/build" \
+  mkdir -p target/setup; bin=()
+  [[ ${BOXTV_BIN:-} ]] && bin=(-v "$(realpath "$BOXTV_BIN"):/boxtv:ro")
+  exec docker run --rm --init --name "boxtv-setup-$which" -v "$PWD:/src:ro" -v "$PWD/target/setup:/build" "${bin[@]}" \
     -e OWNER="$(id -u):$(id -g)" "$image" bash /src/tests/setup.sh --inside "$which"
 fi
 
@@ -21,7 +23,9 @@ fail() { echo "EȘEC: $*"; tail -n 20 $log /home/ana/.local/share/boxtv/*.log 2>
 check() { local what=$1; shift; "$@" >/dev/null 2>&1 || fail "$what"; echo "ok: $what"; }
 until_ok() { local what=$1; shift; for _ in $(seq 180); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep .5; done; fail "$what"; }
 bin=/src/target/release/boxtv
-if [[ $which == debian ]]; then
+if [[ -e /boxtv ]]; then
+  bin=/boxtv
+elif [[ $which == debian ]]; then
   cargo build -q --release --manifest-path /src/Cargo.toml --target-dir /build/debian
   bin=/build/debian/release/boxtv
 fi

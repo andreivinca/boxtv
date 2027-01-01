@@ -8,11 +8,11 @@ BoxTV descarcă fișierele cu Transmission, le pregătește pentru TV cu tot cu 
 
 ## Instalare (Linux)
 
-Ai nevoie de [Rust](https://rustup.rs) și de un compilator C, apoi:
+Merge pe PC (x86_64) și ARM pe 64 de biți, de exemplu Raspberry Pi:
 
 ```sh
-cargo install --git https://github.com/andreivinca/boxtv
-boxtv
+curl -fL https://github.com/andreivinca/boxtv/releases/latest/download/boxtv-linux-$(uname -m).tar.gz | tar xz boxtv
+./boxtv
 ```
 
 Deschide http://localhost:8790. Pagina „Pregătire” îți arată ce lipsește și comanda de instalare pentru sistemul tău, apoi alegi folderul și parola. BoxTV pornește singur Transmission și ReadyMedia, fără root.
@@ -26,7 +26,7 @@ Deschide http://localhost:8790. Pagina „Pregătire” îți arată ce lipseșt
 
 Nu apare pe televizor? Permite în firewall porturile TCP 8790 și 8792 și UDP 1900, din rețeaua locală. Ai uitat parola? Oprește BoxTV, pune `"password": null` în `~/.local/share/boxtv/settings.json` și pornește-l din nou.
 
-Scris în Rust. Detalii în [docs.md](docs.md).
+Scris în Rust; din surse se instalează cu `cargo install --git https://github.com/andreivinca/boxtv`. Detalii în [docs.md](docs.md).
 
 Information courtesy of IMDb (https://www.imdb.com). Used with permission.
 
