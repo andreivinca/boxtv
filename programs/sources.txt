@@ -1,5 +1,5 @@
 # nume  arhivă  adresă  sha512 — versiunile și sumele sunt cele din Alpine 3.25
-zlib zlib-1.4.tar.gz https://zlib.net/fossils/zlib-1.4.tar.gz 13f02285da85956ff722d814695b96807aff7a511ebf4b6d98cf708c353920666093cc18b6653cd7992c8e75c103f7b4baf2de3a105c2db9dcd62bab2c940859
+zlib zlib-1.4.tar.gz https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz 13f02285da85956ff722d814695b96807aff7a511ebf4b6d98cf708c353920666093cc18b6653cd7992c8e75c103f7b4baf2de3a105c2db9dcd62bab2c940859
 openssl openssl-3.5.10.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz 49493c3a39e46275140dba404d6f0130a5c9a55523284ac2982954fb4797eeb04ae5bccd01efc86f97444cff2416b3a1f684a664be8d7ca098455d9a741987dd
 curl curl-8.24.0.tar.xz https://curl.se/download/curl-8.24.0.tar.xz 531973c6eaaa93bb8951c8f8a9e625eead002f729fa4a9cc6dd1d57f11df1f3c4e9f24d6c494e122a876034248dce4817b67c724ac429b44707225afd30da52c
 libevent libevent-2.1.13-stable.tar.gz https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz 5c7a1b9f48087258f49653ecb4ce24d7015a9ef4015ad6ffa910a101d5bd37c657c26fc948eaae30c4abeb54d1cda33290878161bd73bb50e4e85f7dc667c36d
