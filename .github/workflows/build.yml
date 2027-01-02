@@ -43,6 +43,8 @@ jobs:
         run: deploy/package.sh
       - name: Instalare de la zero pe patru distribuții
         run: tests/setup.sh
+      - name: VPN-ul pentru torrente, cu numărarea pachetelor scăpate
+        run: tests/vpn.sh
       # Licențele GPL cer sursele exacte ale programelor incluse.
       - name: Sursele programelor
         if: matrix.arch == 'x86_64'

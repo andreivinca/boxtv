@@ -1,0 +1,18 @@
+--- a/http.c
++++ b/http.c
+@@ -4524,6 +4524,15 @@
+ 	char strport[NI_MAXSERV];
+ 	int ni_result;
+ 
++#ifndef _WIN32
++	/* musl's getnameinfo() refuses local sockets, which would end the program */
++	if (sa->sa_family == AF_UNIX) {
++		*phost = mm_strdup("127.0.0.1");
++		*pport = mm_strdup("0");
++		return;
++	}
++#endif
++
+ #ifdef EVENT__HAVE_GETNAMEINFO
+ 	ni_result = getnameinfo(sa, salen,
+ 		ntop, sizeof(ntop), strport, sizeof(strport),

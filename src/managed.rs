@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::config::{Config, RPC_PORT};
-
-const PEER_PORT: u16 = 51414;
+use crate::tunnel::PEER_PORT;
+use crate::vpn::Exit;
 
 /// Programele incluse stau în `programe`, lângă executabil. Cine compilează din surse le are în sistem.
 pub fn find(program: &str) -> Option<PathBuf> {
@@ -129,23 +129,83 @@ impl Service {
         let _ = child.wait();
     }
 
-    pub fn transmission(&mut self, program: &Path, cfg: &Config, data: &Path) -> Result<()> {
+    /// Cu `exit`, Transmission iese doar prin tunel: el însuși nu mai folosește rețeaua, iar kernelul i-ar refuza-o oricum.
+    pub fn transmission(&mut self, program: &Path, cfg: &Config, data: &Path, exit: Option<&Exit>) -> Result<()> {
         let mut c = Command::new(program);
         c.arg("-f").arg("-g").arg(data.join("transmission"));
-        c.args(["-T", "-r", "127.0.0.1", "-a", "127.0.0.1", "-p", &RPC_PORT.to_string(), "-P", &PEER_PORT.to_string()]);
+        c.args(["-T", "-a", "127.0.0.1", "-p", &RPC_PORT.to_string(), "-P", &PEER_PORT.to_string(), "-r"]);
+        match exit {
+            None => _ = c.args(["127.0.0.1", "--portmap"]),
+            Some(e) => {
+                // Routerul de acasă nu are ce deschide pentru torrentele din VPN.
+                c.arg(format!("unix:{}", e.dir.join("rpc").display())).arg("--no-portmap");
+                c.env("TR_TUNNEL", &e.dir).env("TR_TUNNEL_MTU", e.mtu.to_string());
+                jail(&mut c);
+            }
+        }
         c.arg("-w").arg(&cfg.downloads).arg("--no-incomplete-dir");
         // Transmission e compilat static și nu știe unde ține sistemul certificatele.
         if let Some(certificates) = included("certificate.pem") {
             c.env("CURL_CA_BUNDLE", certificates);
         }
-        self.keep(c, "")
+        self.keep(c, &exit.map(|e| e.number.to_string()).unwrap_or_default())
     }
+}
 
+/// Programul pornit poate deschide doar socketuri locale (AF_UNIX). io_uring, care ar ocoli regula, e și el refuzat.
+fn jail(command: &mut Command) {
+    use libc::{BPF_ABS, BPF_JEQ, BPF_JGE, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, sock_filter};
+    let op = |code: u32, jt, jf, k| sock_filter { code: code as u16, jt, jf, k };
+    let (load, equal, ret) = (BPF_LD | BPF_W | BPF_ABS, BPF_JMP | BPF_JEQ | BPF_K, BPF_RET | BPF_K);
+    // AUDIT_ARCH_X86_64 și AUDIT_ARCH_AARCH64.
+    let arch = if cfg!(target_arch = "aarch64") { 0xC000_00B7 } else { 0xC000_003E };
+    let refused = libc::SECCOMP_RET_ERRNO | libc::EAFNOSUPPORT as u32;
+    // Săriturile numără instrucțiunile peste care trec: (dacă da, dacă nu).
+    let filter = [
+        op(load, 0, 0, 4),
+        op(equal, 1, 0, arch),
+        op(ret, 0, 0, libc::SECCOMP_RET_KILL_PROCESS),
+        op(load, 0, 0, 0),
+        // Numerele x32 de pe x86_64 sunt aceleași apeluri, cu alt nume.
+        op(BPF_JMP | BPF_JGE | BPF_K, 4, 0, 0x4000_0000),
+        op(equal, 3, 0, libc::SYS_io_uring_setup as u32),
+        op(equal, 0, 3, libc::SYS_socket as u32),
+        op(load, 0, 0, 16),
+        op(equal, 1, 0, libc::AF_UNIX as u32),
+        op(ret, 0, 0, refused),
+        op(ret, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    // SAFETY: prctl este sigur între fork și exec, iar filtrul e copiat în closure.
+    unsafe {
+        command.pre_exec(move || {
+            let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_ptr().cast_mut() };
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const program) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jailed_programs_have_only_local_sockets() {
+        let run = |jailed: bool, family: &str| {
+            let mut c = Command::new("python3");
+            c.args(["-c", &format!("import socket; socket.socket(socket.{family}, socket.SOCK_DGRAM)")]).stderr(Stdio::null());
+            if jailed {
+                jail(&mut c);
+            }
+            c.status().unwrap().success()
+        };
+        assert!(run(false, "AF_INET") && run(true, "AF_UNIX"));
+        assert!(!run(true, "AF_INET") && !run(true, "AF_INET6") && !run(true, "AF_NETLINK"));
+    }
 
     #[test]
     fn restarts_only_when_needed_and_reports_failures() {

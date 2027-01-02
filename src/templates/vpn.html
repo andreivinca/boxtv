@@ -1,0 +1,30 @@
+<h2 class="part">VPN pentru torrente</h2>
+{% if not vpn %}
+<div class="panel">
+  <p class="soft">Aici Transmission rulează separat de BoxTV, așa că BoxTV nu îi poate trece traficul prin VPN. Setarea apare când Transmission e cel inclus în BoxTV.</p>
+</div>
+{% else %}
+<p class="soft lead">Torrentele trec printr-un VPN ținut chiar de BoxTV. Restul calculatorului și televizorul rămân pe conexiunea obișnuită.</p>
+<div data-live="vpn">
+{% if vpn.file %}
+<div class="panel">
+  <label class="check"><input type="checkbox" data-change="/api/vpn/on" {{ "checked" if vpn.on }}>
+    <span>Descarcă doar prin VPN<small>Dacă VPN-ul cade, descărcările așteaptă până revine.</small></span></label>
+  <p class="signal {{ vpn.kind }}" role="status">{% if vpn.kind == "busy" %}<i class="spin"></i>{% else %}<b></b>{% endif %}<span>{{ vpn.text }}</span></p>
+  {% if vpn.test %}<p class="soft">{{ vpn.test }}</p>{% endif %}
+  {% if vpn.kind == "ok" %}<div><button data-post="/api/vpn/check">Arată adresa văzută de ceilalți</button>
+  <p class="hint">Întreabă o pagină Cloudflare, o dată prin VPN și o dată direct.</p></div>{% endif %}
+  {% if not vpn.on %}<button type="button" class="danger" data-post="/api/vpn/delete" data-confirm="Ștergi fișierul VPN?" data-ok="Șterge" data-text="Torrentele rămân pe conexiunea obișnuită. Fișierul îl poți lua din nou de la furnizor.">Șterge</button>{% endif %}
+</div>
+{% endif %}
+</div>
+<form class="panel vpn-file" data-save="/api/vpn/file">
+  <h3>{{ "Fișierul VPN" if vpn.file else "Adaugă VPN-ul tău" }}</h3>
+  {% if vpn.file %}<p class="soft">{{ vpn.file }}{% if vpn.server %} · server {{ vpn.server }}{% endif %}</p>
+  {% else %}<p class="soft">Ai nevoie de un abonament la un furnizor cu WireGuard, de exemplu Mullvad, Proton VPN sau Surfshark. Din contul tău de acolo descarcă fișierul de configurare WireGuard.</p>{% endif %}
+  <label>{{ "Alt fișier" if vpn.file else "Fișierul" }} .conf <input type="file" name="file" accept=".conf,text/plain" required></label>
+  <p class="hint">Conține cheia ta privată. Rămâne pe acest calculator și nu se mai afișează.</p>
+  <p class="error" role="alert"></p>
+  <div class="actions"><button class="primary" data-busy="Salvez…">Salvează și pornește VPN-ul</button></div>
+</form>
+{% endif %}

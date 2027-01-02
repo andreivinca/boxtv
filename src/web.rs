@@ -21,6 +21,7 @@ use crate::avatars::AVATARS;
 use crate::config::WARN_FREE;
 use crate::db::{Media, Person, now};
 use crate::transmission::{DOWNLOADING, STOPPED, Torrent};
+use crate::vpn::Vpn;
 use crate::worker::{JobDir, play_order};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -132,7 +133,7 @@ static TEMPLATES: LazyLock<Environment> = LazyLock::new(|| {
         ($($name:literal),*) => { $(env.add_template($name, include_str!(concat!("templates/", $name))).unwrap();)* };
     }
     add!("avatar.html", "base.html", "parts.html", "home.html", "add.html", "torrent.html", "series.html", "setup.html", "login.html", "play.html",
-        "settings.html", "settings_general.html", "settings_tvs.html", "settings_tv.html", "settings_security.html", "settings_profile.html");
+        "settings.html", "settings_general.html", "settings_tvs.html", "settings_tv.html", "settings_security.html", "settings_profile.html", "vpn.html");
     env.add_filter("size", size);
     env.add_filter("eta", eta);
     env.add_filter("rating", |r: f64| format!("{r:.1}").replace('.', ","));
@@ -267,6 +268,9 @@ fn notes(app: &App, error: &str, free: i64) -> Result<Vec<(&'static str, String)
     }
     if let Some((e, _)) = app.db.status("imdb")?.filter(|(v, _)| !v.is_empty()) {
         notes.push(("warn", format!("Nu pot lua notele IMDb: {e}. Reîncerc în câteva minute.")));
+    }
+    if let Some(s) = app.vpn.as_deref().map(Vpn::state).transpose()?.filter(|s| s.kind == "bad") {
+        notes.push(("warn", format!("VPN: {}", s.text)));
     }
     if free < WARN_FREE {
         notes.push(("warn", format!("Spațiu puțin: {} liberi.", size(free as f64))));
@@ -808,6 +812,28 @@ pub async fn asset(uri: Uri) -> Response {
     ([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "public, max-age=604800")], body).into_response()
 }
 
+fn vpn_action(app: &App, action: &str, f: &Fields) -> Reply<Value> {
+    let vpn = app.vpn.as_deref().ok_or_else(|| missing("VPN-ul nu e disponibil aici"))?;
+    match action {
+        "file" => {
+            let text = field(f, "file");
+            if text.is_empty() {
+                return Err(bad("Alege fișierul .conf"));
+            }
+            vpn.save(field(f, "name"), text).map_err(|e| bad(format!("{e:#}")))?;
+            Ok(json!({"reload": true}))
+        }
+        "on" => {
+            let on = field(f, "value") == "1";
+            vpn.switch(on)?;
+            Ok(json!({"message": if on { "VPN-ul pornește" } else { "VPN-ul se oprește" }}))
+        }
+        "check" => { vpn.check()?; Ok(json!({})) }
+        "delete" => { vpn.delete()?; Ok(json!({"url": "/setari/securitate"})) }
+        _ => Err(missing("Comandă necunoscută")),
+    }
+}
+
 pub fn router(app: Shared) -> Router {
     let action = |State(app): State<Shared>, Path((hash, action)): Path<(String, String)>, Form(f): Form<Fields>| {
         async move { blocking(move || torrent_action(&app, &hash, &action, &f)).await.map(Json) }
@@ -828,7 +854,10 @@ pub fn router(app: Shared) -> Router {
             blocking(move || tv_page(&app, &id))
         }))
         .route("/setari/securitate", get(|app: Visit| {
-            blocking(move || page(&app, "settings_security.html", "/setari/securitate", "", context! { profiles => Serde(app.db.profiles()?) }))
+            blocking(move || {
+                let vpn = app.vpn.as_deref().map(Vpn::state).transpose()?;
+                page(&app, "settings_security.html", "/setari/securitate", "", context! { profiles => Serde(app.db.profiles()?), vpn => Serde(vpn) })
+            })
         }))
         .route("/setari/securitate/{id}", get(|app: Visit, Path(id): Path<String>| blocking(move || profile_page(&app, &id))))
         .route("/api/profile/{id}", post(|app: Visit, Path(id): Path<String>, Form(f): Form<Fields>| {
@@ -848,6 +877,9 @@ pub fn router(app: Shared) -> Router {
         }))
         .route("/api/settings/logout", post(|State(app): State<Shared>, headers: HeaderMap| {
             blocking(move || Ok((app.auth.forget(&headers)?, Json(json!({"reload": true})))))
+        }))
+        .route("/api/vpn/{action}", post(|State(app): State<Shared>, Path(action): Path<String>, Form(f): Form<Fields>| {
+            blocking(move || vpn_action(&app, &action, &f).map(Json))
         }))
         .route("/api/settings/original", post(|State(app): State<Shared>, Form(f): Form<Fields>| {
             blocking(move || { app.db.set_delete_original(field(&f, "value") == "1")?; Ok(Json(json!({}))) })

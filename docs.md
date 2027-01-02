@@ -14,12 +14,11 @@ BoxTV va fi interfața web prin care adăugăm un film sau un sezon de pe laptop
 
 | Componentă | Rol actual |
 | --- | --- |
-| `~/boxtv/compose.yaml` | Rulează Transmission în Docker Compose. |
-| Transmission | API local la `http://127.0.0.1:9091/transmission/rpc`. Accesibil doar de pe `boxdev`; interfața web din rețea a fost scoasă, iar BoxTV o înlocuiește. |
-| `~/boxtv/downloads` | Descărcările. Fișierele neterminate au extensia `.part`; un episod terminat se pregătește fără să aștepte restul sezonului, iar copia gata ajunge în `~/boxtv/TV`. |
-| `~/boxtv/work` | Conversiile în lucru. |
-| `~/boxtv/config` | Setările Transmission. |
-| Serverul DLNA din `boxtv worker` (`src/dlna.rs`, `src/ssdp.rs`) | Publică fișierele în rețeaua locală sub numele `BoxTV`, pe portul TCP 8792 (`BOXTV_DLNA_LISTEN`; numele se schimbă cu `BOXTV_NAME`) și UDP 1900. Răspunsurile le urmează pe cele ale ReadyMedia, pe care l-a înlocuit. Confirmat pe Philips la 1 ianuarie 2027. Pe televizor apare doar biblioteca pregătită, `~/boxtv/TV`, direct cu Filme și Seriale. |
+| `boxtv.service` | Un singur serviciu de utilizator: interfața, procesarea, serverul DLNA și Transmission. Programul stă în `~/.local/lib/boxtv`, datele în `~/.local/state/boxtv`. |
+| Transmission | API local la `http://127.0.0.1:8791/transmission/rpc`, pornit de BoxTV. Accesibil doar de pe `boxdev`; interfața web din rețea a fost scoasă, iar BoxTV o înlocuiește. |
+| `~/boxtv/.descarcari` | Descărcările. Fișierele neterminate au extensia `.part`; un episod terminat se pregătește fără să aștepte restul sezonului, iar copia gata ajunge în `~/boxtv/TV`. |
+| `~/boxtv/.lucru` | Conversiile în lucru. |
+| Serverul DLNA din BoxTV (`src/dlna.rs`, `src/ssdp.rs`) | Publică fișierele în rețeaua locală sub numele `BoxTV`, pe portul TCP 8792 (`BOXTV_DLNA_LISTEN`; numele se schimbă cu `BOXTV_NAME`) și UDP 1900. Răspunsurile le urmează pe cele ale ReadyMedia, pe care l-a înlocuit. Confirmat pe Philips la 1 ianuarie 2027. Pe televizor apare doar biblioteca pregătită, `~/boxtv/TV`, direct cu Filme și Seriale. |
 | Comenzile pentru televizoare (`src/players.rs`) | Interfața caută televizoarele din rețea (DLNA MediaRenderer) și le trimite redare, pauză și stop prin AVTransport. Cele găsite rămân în listă și când sunt stinse. `BOXTV_PLAYERS` (adrese de descriere, separate prin spațiu) înlocuiește căutarea; testele îl folosesc cu televizorul fals `tests/tv.py`. |
 
 Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză. Primul episod complet a fost publicat și verificat prin DLNA. Compatibilitatea altor formate trebuie testată separat.
@@ -92,6 +91,16 @@ Pe Philips am confirmat redarea unui fragment MP4 4K HDR cu subtitrare engleză.
 - [ ] Integrare Omarchy pentru linkuri magnet, notificări desktop și comanda `torrent`.
 - Profilurile de redare sunt în Setări → Televizoare.
 
+## VPN pentru torrente
+
+Doar WireGuard, doar IPv4 și doar când BoxTV pornește singur Transmission (`boxtv`, nu `boxtv web` + `boxtv worker`).
+
+- `src/vpn.rs` citește fișierul furnizorului, ținut în `vpn.conf` cu drepturi 0600, și hotărăște ce rulează. `src/tunnel.rs` e tunelul: WireGuard (boringtun) și TCP/UDP/DNS (smoltcp) în memorie, fără interfață de rețea și fără root.
+- Transmission din arhivă e modificat (`programs/patches/transmission-tunnel.patch`): cu `TR_TUNNEL` toate conexiunile, trackerele, DHT și DNS trec prin socketurile locale din `vpn/`. Comenzile BoxTV ajung la el printr-un socket local.
+- A doua protecție, independentă: Transmission pornește cu un filtru seccomp care îi refuză orice socket în afară de cele locale.
+- Cât VPN-ul e pornit, dar nu merge, Transmission așteaptă sau nici nu pornește. Nu trece niciodată singur pe conexiunea obișnuită.
+- Lipsesc: conexiunile TCP venite din afară (port forwarding), IPv6 prin tunel și OpenVPN.
+
 ## Test de acceptanță
 
 Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Primul episod apare pe Philips cu sunet și subtitrare engleză în timp ce al doilea se descarcă. După terminarea sezonului și repornirea serviciilor, fiecare episod apare o singură dată. Șterg copia TV a primului episod și verific că originalul rămâne pe disc dacă am ales să-l păstrez.
@@ -100,11 +109,12 @@ Adaug de pe telefon un torrent de test cu două episoade. Închid browserul. Pri
 
 | Comandă | Efect |
 | --- | --- |
-| `deploy/install.sh` | Compilează, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
-| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission pornit de BoxTV, serverul DLNA inclus, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rămân serviciile separate `boxtv web` și `boxtv worker`. |
+| `deploy/install.sh` | Face arhiva, instalează sau actualizează BoxTV. Interfața: `http://192.168.1.141:9092`, cu parola BoxTV, schimbată din Setări → Securitate. Parolele stau în baza de date, doar ca rezumat (tabela `users`, câte un profil cu nume și avatar; numele gol e parola comună). Un dispozitiv rămâne conectat 400 de zile de la ultima folosire (tabela `sessions`). Fără nicio parolă se intră doar de pe acest calculator. |
+| `boxtv` | Instalarea simplă: pagina „Pregătire” (`/pregatire`), Transmission pornit de BoxTV, serverul DLNA inclus, parolă proprie, schimbată din Setări → Securitate. Datele stau în `~/.local/share/boxtv` (`BOXTV_DATA`), portul se schimbă cu `BOXTV_LISTEN`. Pe boxdev rulează la fel, din `deploy/boxtv.service`. `boxtv web` și `boxtv worker` rămân pentru un Transmission administrat separat. |
 | `deploy/package.sh` | Face arhiva completă, `target/pachet/boxtv-linux-*.tar.gz`. Programele incluse se compilează static din `programs/sources.txt`; cele neschimbate nu se refac. |
 | `tests/setup.sh` | Instalarea arhivei de la zero, în containere curate cu Debian, Arch, Fedora și Alpine, în paralel. Pe ARM fără Arch, care nu are imagine oficială. |
-| `git tag v0.0.4 && git push origin v0.0.4` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
-| `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. |
+| `tests/vpn.sh` | VPN-ul din arhivă, cu un server WireGuard adevărat, în containere fără internet: descărcare, cădere și revenire, fișier stricat, zero pachete pe lângă VPN. |
+| `git tag v0.0.5 && git push origin v0.0.5` | Publică o versiune nouă pe GitHub, după ce schimbi `version` în `Cargo.toml`. |
+| `tests/demo.py --live` | Simulează o descărcare în interfața instalată, lângă titlurile reale; la oprire dispare fără urme. Merge doar cu serviciile separate `boxtv-web` și `boxtv-worker`. |
 | `cargo test`, `tests/e2e.sh` | Testele unitare și testul de acceptanță, pe containere izolate. |
-| `journalctl --user -u boxtv-worker -f` | Jurnalul procesării. |
+| `journalctl --user -u boxtv -f` | Jurnalul BoxTV. |

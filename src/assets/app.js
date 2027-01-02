@@ -7,7 +7,12 @@ function toast(text) {
 }
 
 async function post(url, data = new FormData()) {
-  // Doar adăugarea trimite un fișier; restul sunt câmpuri simple.
+  // Doar torrentul pleacă întreg, ca fișier; restul sunt câmpuri simple, iar din fișierul VPN trimitem textul.
+  if (url !== '/api/add') for (const [name, value] of [...data]) if (value instanceof File) {
+    data.set('name', value.name);
+    if (value.size > 64 << 10) throw new Error('Fișierul e prea mare. Alege fișierul .conf de la furnizor.');
+    data.set(name, await value.text());
+  }
   const body = url === '/api/add' ? data : new URLSearchParams(data);
   let response;
   try {
@@ -43,7 +48,7 @@ function morph(old, next) {
 // Actualizeaza doar zonele data-live, ca formularele deschise sa nu fie pierdute.
 let refreshing = false;
 async function refresh() {
-  if (refreshing || document.hidden || !$('[data-live=home],[data-live=files],[data-live=series],[data-live=setup],[data-live=tvs]')) return;
+  if (refreshing || document.hidden || !$('[data-live=home],[data-live=files],[data-live=series],[data-live=setup],[data-live=tvs],[data-live=vpn]')) return;
   refreshing = true;
   try {
     const response = await fetch(location.href);
@@ -140,6 +145,7 @@ document.addEventListener('change', async event => {
     toast(e.message);
     if (box) select.checked = !select.checked;
   }
+  refresh();
 });
 
 // Comenzile gata scrise din pagina unui televizor.

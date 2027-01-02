@@ -13,7 +13,9 @@ mod setup;
 mod ssdp;
 mod stills;
 mod transmission;
+mod tunnel;
 mod tv;
+mod vpn;
 mod web;
 mod worker;
 
@@ -26,16 +28,19 @@ pub struct App {
     transmission: transmission::Transmission,
     dlna: std::sync::Arc<dlna::Dlna>,
     players: std::sync::Arc<players::Players>,
+    /// Lipsește când Transmission e administrat din afară.
+    vpn: Option<std::sync::Arc<vpn::Vpn>>,
 }
 
 impl App {
-    fn new(cfg: config::Config) -> Result<Self> {
+    fn new(cfg: config::Config, vpn: Option<std::sync::Arc<vpn::Vpn>>) -> Result<Self> {
         let db = db::Db::open(&cfg.db)?;
         let dlna = std::sync::Arc::new(dlna::Dlna::new(&cfg, &db)?);
         Ok(Self {
             players: std::sync::Arc::new(players::Players::new(&db, &dlna, &cfg.players)),
             auth: std::sync::Arc::new(auth::Auth::new(db.clone())?),
             dlna,
+            vpn,
             db,
             transmission: transmission::Transmission::new(&cfg.rpc_url),
             cfg,
@@ -51,6 +56,6 @@ fn main() -> Result<()> {
         "web" | "worker" => {}
         _ => bail!("Folosire: boxtv (tot ce trebuie, cu pagina de pregătire), boxtv parola (o șterge pe cea uitată) sau boxtv web | worker (servicii separate)"),
     }
-    let app = App::new(config::Config::load()?)?;
+    let app = App::new(config::Config::load()?, None)?;
     if command == "web" { web::main(app) } else { worker::main(&app) }
 }

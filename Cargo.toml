@@ -1,6 +1,6 @@
 [package]
 name = "boxtv"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 license = "MIT"
 
@@ -9,12 +9,14 @@ anyhow = "1.0.105"
 argon2 = "0.6.0"
 axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
+boringtun = "0.7.1"
 flate2 = "1.2.0"
 hyper = { version = "1.13.1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.23", default-features = false, features = ["tokio", "service"] }
 if-addrs = "0.16.0"
 libc = "0.2.192"
 minijinja = { version = "3.1.0", features = ["serde", "urlencode"] }
+mio = { version = "1", features = ["net", "os-poll", "os-ext"] }
 regex = "1.13.2"
 roxmltree = "0.21.3"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
@@ -22,6 +24,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.158"
 sha-crypt = "0.6.0"
 sha2 = "0.11"
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv4-fragmentation", "fragmentation-buffer-size-4096", "reassembly-buffer-size-4096", "reassembly-buffer-count-32", "socket-tcp", "socket-tcp-cubic", "assembler-max-segment-count-32", "socket-udp", "socket-dns", "dns-max-name-size-255", "dns-max-result-count-8", "dns-max-server-count-4"] }
 socket2 = "0.6.7"
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "net", "signal", "macros"] }
 tower = { version = "0.5.3", features = ["util"] }

@@ -620,7 +620,7 @@ mod tests {
         for d in [&cfg.library, &cfg.downloads, &cfg.work] {
             fs::create_dir_all(d).unwrap();
         }
-        (dir, App::new(cfg).unwrap())
+        (dir, App::new(cfg, None).unwrap())
     }
 
     /// (nume, complet, prioritate, selectat); fiecare fișier are 5 octeți.

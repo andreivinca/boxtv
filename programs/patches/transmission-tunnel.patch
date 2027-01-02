@@ -1,0 +1,390 @@
+diff --git a/libtransmission/announcer-udp.cc b/libtransmission/announcer-udp.cc
+index 18736d6..55bfc5b 100644
+--- a/libtransmission/announcer-udp.cc
++++ b/libtransmission/announcer-udp.cc
+@@ -869,6 +869,12 @@ std::optional<tr_socket_address> tr_announcer_udp::Mediator::dns_lookup(
+     uint16_t const service,
+     std::string_view const log_name) const
+ {
++    if (tr_tunnel() != nullptr)
++    {
++        auto const addr = ip_protocol == TR_AF_INET ? tr_tunnel_lookup(name) : std::nullopt;
++        return addr ? std::optional{ tr_socket_address{ *addr, tr_port::from_host(service) } } : std::nullopt;
++    }
++
+     auto hints = addrinfo{};
+     hints.ai_family = tr_ip_protocol_to_af(ip_protocol);
+     hints.ai_protocol = IPPROTO_UDP;
+diff --git a/libtransmission/ip-cache.cc b/libtransmission/ip-cache.cc
+index 7f8f49d..ac8c04e 100644
+--- a/libtransmission/ip-cache.cc
++++ b/libtransmission/ip-cache.cc
+@@ -76,6 +76,12 @@ namespace global_source_ip_helpers
+ {
+     TR_ASSERT(dst_addr.type == bind_addr.type);
+ 
++    if (tr_tunnel() != nullptr)
++    {
++        err_out = EAFNOSUPPORT;
++        return dst_addr.is_ipv4() ? tr_address::from_string("10.0.0.1") : std::nullopt;
++    }
++
+     [[maybe_unused]] auto const save = sockerrno;
+ 
+     auto const [dst_ss, dst_sslen] = tr_socket_address::to_sockaddr(dst_addr, dst_port);
+diff --git a/libtransmission/net.cc b/libtransmission/net.cc
+index 7a33cf3..b4177ae 100644
+--- a/libtransmission/net.cc
++++ b/libtransmission/net.cc
+@@ -23,6 +23,9 @@
+ #include <ifaddrs.h>
+ #include <net/if.h>
+ #include <netinet/tcp.h> /* TCP_CONGESTION */
++#include <sys/uio.h>
++#include <sys/un.h>
++#include <unistd.h>
+ #endif
+ 
+ #include <event2/util.h>
+@@ -239,6 +242,120 @@ tr_socket_t createSocket(int domain, int type)
+ }
+ } // namespace
+ 
++char const* tr_tunnel()
++{
++    static char const* const dir = getenv("TR_TUNNEL");
++    return dir;
++}
++
++void tr_tunnel_header(unsigned char* setme, sockaddr const* to)
++{
++    std::fill_n(setme, TrTunnelHeader, 0);
++    if (to->sa_family == AF_INET)
++    {
++        auto const* const in = reinterpret_cast<sockaddr_in const*>(to);
++        setme[0] = 4;
++        memcpy(setme + 1, &in->sin_addr, 4);
++        memcpy(setme + 17, &in->sin_port, 2);
++    }
++    else
++    {
++        auto const* const in = reinterpret_cast<sockaddr_in6 const*>(to);
++        setme[0] = 6;
++        memcpy(setme + 1, &in->sin6_addr, 16);
++        memcpy(setme + 17, &in->sin6_port, 2);
++    }
++}
++
++bool tr_tunnel_address(unsigned char const* header, sockaddr_storage& setme, socklen_t& len)
++{
++    setme = {};
++    if (header[0] == 4)
++    {
++        auto* const in = reinterpret_cast<sockaddr_in*>(&setme);
++        in->sin_family = AF_INET;
++        memcpy(&in->sin_addr, header + 1, 4);
++        memcpy(&in->sin_port, header + 17, 2);
++        len = sizeof(*in);
++        return true;
++    }
++    return false;
++}
++
++namespace
++{
++tr_socket_t tunnel_socket(int type, char const* ours, char const* theirs)
++{
++    auto const sock = socket(AF_UNIX, type, 0);
++    if (!is_valid_socket(sock))
++    {
++        return TR_BAD_SOCKET;
++    }
++    auto const address = [](char const* name)
++    {
++        auto un = sockaddr_un{};
++        un.sun_family = AF_UNIX;
++        *fmt::format_to_n(un.sun_path, sizeof(un.sun_path) - 1, "{}/{}", tr_tunnel(), name).out = '\0';
++        return un;
++    };
++    auto failed = false;
++    if (ours != nullptr)
++    {
++        auto const un = address(ours);
++        (void)unlink(un.sun_path);
++        failed = bind(sock, reinterpret_cast<sockaddr const*>(&un), sizeof(un)) != 0;
++    }
++    auto const un = address(theirs);
++    if (failed || connect(sock, reinterpret_cast<sockaddr const*>(&un), sizeof(un)) != 0)
++    {
++        tr_net_close_socket(sock);
++        return TR_BAD_SOCKET;
++    }
++    return sock;
++}
++} // namespace
++
++tr_socket_t tr_tunnel_connect()
++{
++    return tunnel_socket(SOCK_STREAM, nullptr, "stream");
++}
++
++tr_socket_t tr_tunnel_udp()
++{
++    return tunnel_socket(SOCK_DGRAM, "udp-client", "udp");
++}
++
++long tr_tunnel_sendto(tr_socket_t sock, void const* buf, size_t len, sockaddr const* to)
++{
++    auto header = std::array<unsigned char, TrTunnelHeader>{};
++    tr_tunnel_header(std::data(header), to);
++    auto parts = std::array<iovec, 2>{ { { std::data(header), std::size(header) }, { const_cast<void*>(buf), len } } };
++    auto const n = writev(sock, std::data(parts), std::size(parts));
++    // A full queue is an ordinary lost packet.
++    return n >= 0 || errno == EAGAIN || errno == ENOBUFS ? static_cast<long>(len) : -1;
++}
++
++std::optional<tr_address> tr_tunnel_lookup(std::string_view name)
++{
++    auto const sock = std::size(name) < 254U ? tr_tunnel_connect() : TR_BAD_SOCKET;
++    if (!is_valid_socket(sock))
++    {
++        return {};
++    }
++    auto const limit = timeval{ 15, 0 };
++    (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
++    auto const ask = std::string{ 'D', static_cast<char>(std::size(name)) } + std::string{ name };
++    auto reply = std::array<unsigned char, 4>{};
++    auto const ok = send(sock, std::data(ask), std::size(ask), MSG_NOSIGNAL) == static_cast<ssize_t>(std::size(ask)) &&
++        recv(sock, std::data(reply), std::size(reply), MSG_WAITALL) == 4;
++    tr_net_close_socket(sock);
++    if (!ok)
++    {
++        return {};
++    }
++    return tr_address::from_string(fmt::format("{}.{}.{}.{}", reply[0], reply[1], reply[2], reply[3]));
++}
++
+ tr_socket_t tr_net_open_peer_socket(tr_session* session, tr_socket_address const& socket_address, bool client_is_seed)
+ {
+     auto const& [addr, port] = socket_address;
+@@ -250,6 +367,24 @@ tr_socket_t tr_net_open_peer_socket(tr_session* session, tr_socket_address const
+         return TR_BAD_SOCKET;
+     }
+ 
++    if (tr_tunnel() != nullptr)
++    {
++        auto const sock = addr.is_ipv4() ? tr_tunnel_connect() : TR_BAD_SOCKET;
++        if (is_valid_socket(sock))
++        {
++            auto header = std::array<unsigned char, TrTunnelHeader>{};
++            auto const to = socket_address.to_sockaddr();
++            tr_tunnel_header(std::data(header), reinterpret_cast<sockaddr const*>(&to.first));
++            if (evutil_make_socket_nonblocking(sock) == -1 ||
++                send(sock, std::data(header), std::size(header), MSG_NOSIGNAL) != static_cast<ssize_t>(std::size(header)))
++            {
++                tr_net_close_socket(sock);
++                return TR_BAD_SOCKET;
++            }
++        }
++        return sock;
++    }
++
+     auto const s = createSocket(tr_ip_protocol_to_af(addr.type), SOCK_STREAM);
+     if (!is_valid_socket(s))
+     {
+@@ -320,6 +455,12 @@ tr_socket_t tr_netBindTCPImpl(tr_address const& addr, tr_port port, bool suppres
+ {
+     TR_ASSERT(addr.is_valid());
+ 
++    if (tr_tunnel() != nullptr)
++    {
++        *err_out = EAFNOSUPPORT;
++        return TR_BAD_SOCKET;
++    }
++
+     auto const fd = socket(tr_ip_protocol_to_af(addr.type), SOCK_STREAM, 0);
+     if (!is_valid_socket(fd))
+     {
+diff --git a/libtransmission/net.h b/libtransmission/net.h
+index 109c5dd..96860a5 100644
+--- a/libtransmission/net.h
++++ b/libtransmission/net.h
+@@ -627,6 +627,16 @@ tr_socket_t tr_netBindTCP(tr_address const& addr, tr_port port, bool suppress_ms
+ 
+ void tr_netSetCongestionControl(tr_socket_t s, char const* algorithm);
+ 
++// BoxTV: with TR_TUNNEL=dir all traffic goes through local sockets in that directory, never through the network.
++inline constexpr size_t TrTunnelHeader = 19U; // family (4 or 6), address (16), port (2)
++[[nodiscard]] char const* tr_tunnel();
++void tr_tunnel_header(unsigned char* setme, sockaddr const* to);
++[[nodiscard]] bool tr_tunnel_address(unsigned char const* header, sockaddr_storage& setme, socklen_t& len);
++[[nodiscard]] tr_socket_t tr_tunnel_connect();
++[[nodiscard]] tr_socket_t tr_tunnel_udp();
++[[nodiscard]] long tr_tunnel_sendto(tr_socket_t sock, void const* buf, size_t len, sockaddr const* to);
++[[nodiscard]] std::optional<tr_address> tr_tunnel_lookup(std::string_view name);
++
+ [[nodiscard]] tr_socket_t tr_net_open_peer_socket(
+     tr_session* session,
+     tr_socket_address const& socket_address,
+diff --git a/libtransmission/tr-dht.cc b/libtransmission/tr-dht.cc
+index 1edba6a..8b87667 100644
+--- a/libtransmission/tr-dht.cc
++++ b/libtransmission/tr-dht.cc
+@@ -90,6 +90,10 @@ extern "C"
+ 
+     int dht_sendto(int sockfd, void const* buf, int len, int flags, struct sockaddr const* to, int tolen)
+     {
++        if (tr_tunnel() != nullptr)
++        {
++            return static_cast<int>(tr_tunnel_sendto(sockfd, buf, len, to));
++        }
+         // NOLINTNEXTLINE(readability-redundant-casting)
+         return static_cast<int>(sendto(sockfd, static_cast<char const*>(buf), len, flags, to, tolen));
+     }
+@@ -565,6 +569,15 @@ private:
+ 
+     static void get_nodes_from_name(char const* name, tr_port port_in, Nodes& nodes)
+     {
++        if (tr_tunnel() != nullptr)
++        {
++            if (auto const addr = tr_tunnel_lookup(name); addr)
++            {
++                nodes.emplace_back(*addr, port_in);
++            }
++            return;
++        }
++
+         auto hints = addrinfo{};
+         hints.ai_socktype = SOCK_DGRAM;
+         hints.ai_family = AF_UNSPEC;
+diff --git a/libtransmission/tr-udp.cc b/libtransmission/tr-udp.cc
+index 6d35f56..e76a053 100644
+--- a/libtransmission/tr-udp.cc
++++ b/libtransmission/tr-udp.cc
+@@ -94,6 +94,7 @@ void event_callback(evutil_socket_t s, [[maybe_unused]] short type, void* vsessi
+     auto* const from_sa = reinterpret_cast<sockaddr*>(&from);
+     auto* const session = static_cast<tr_session*>(vsession);
+     auto got_utp_packet = false;
++    auto tunnel_read = ssize_t{};
+ 
+     auto const from_str = [from_sa]
+     {
+@@ -102,7 +103,21 @@ void event_callback(evutil_socket_t s, [[maybe_unused]] short type, void* vsessi
+ 
+     for (;;)
+     {
+-        auto const n_read = recvfrom(s, reinterpret_cast<char*>(std::data(buf)), std::size(buf) - 1, 0, from_sa, &fromlen);
++        if (tr_tunnel() != nullptr)
++        {
++            auto packet = std::array<unsigned char, 8192>{};
++            auto const n = recv(s, std::data(packet), std::size(packet) - 1, 0);
++            if (n > 0 && (n <= static_cast<ssize_t>(TrTunnelHeader) || !tr_tunnel_address(std::data(packet), from, fromlen)))
++            {
++                continue;
++            }
++            tunnel_read = n <= 0 ? -1 : n - static_cast<ssize_t>(TrTunnelHeader);
++            if (n > 0)
++            {
++                std::copy_n(std::data(packet) + TrTunnelHeader, tunnel_read, std::data(buf));
++            }
++        }
++        auto const n_read = tr_tunnel() != nullptr ? tunnel_read : recvfrom(s, reinterpret_cast<char*>(std::data(buf)), std::size(buf) - 1, 0, from_sa, &fromlen);
+         if (n_read <= 0)
+         {
+             if (got_utp_packet)
+@@ -167,6 +182,19 @@ tr_session::tr_udp_core::tr_udp_core(tr_session& session, tr_port udp_port)
+         return;
+     }
+ 
++    if (tr_tunnel() != nullptr)
++    {
++        if (auto const sock = tr_tunnel_udp(); is_valid_socket(sock))
++        {
++            (void)evutil_make_socket_nonblocking(sock);
++            set_socket_buffers(sock, session_.allowsUTP());
++            udp4_socket_ = sock;
++            udp4_event_.reset(event_new(session_.event_base(), udp4_socket_, EV_READ | EV_PERSIST, event_callback, &session_));
++            event_add(udp4_event_.get(), nullptr);
++        }
++        return;
++    }
++
+     if (!session.has_ip_protocol(TR_AF_INET))
+     {
+         // no IPv4; do nothing
+@@ -304,6 +332,11 @@ void tr_session::tr_udp_core::sendto(void const* buf, size_t buflen, struct sock
+         // don't try to send if we don't have a route in this IP protocol
+         return;
+     }
++    else if (tr_tunnel() != nullptr)
++    {
++        (void)tr_tunnel_sendto(sock, buf, buflen, to);
++        return;
++    }
+     else if (::sendto(sock, static_cast<char const*>(buf), buflen, 0, to, tolen) != -1)
+     {
+         return;
+diff --git a/libtransmission/tr-utp.cc b/libtransmission/tr-utp.cc
+index 5ad2530..fecef2b 100644
+--- a/libtransmission/tr-utp.cc
++++ b/libtransmission/tr-utp.cc
+@@ -192,6 +192,23 @@ void tr_utp_init(tr_session* session)
+     }
+ 
+     utp_context_set_userdata(ctx, session);
++    if (tr_tunnel() != nullptr)
++    {
++        // The tunnel has less room than an ordinary connection; 28 bytes are the IP and UDP headers.
++        utp_set_callback(
++            ctx,
++            UTP_GET_UDP_MTU,
++            [](utp_callback_arguments*) -> uint64
++            {
++                static auto const mtu = []
++                {
++                    auto const* const text = getenv("TR_TUNNEL_MTU");
++                    auto const n = text != nullptr ? atoi(text) : 0;
++                    return static_cast<uint64>(n >= 576 && n <= 1500 ? n - 28 : 1392);
++                }();
++                return mtu;
++            });
++    }
+     utp_set_callback(ctx, UTP_ON_ACCEPT, &utp_callback);
+     utp_set_callback(ctx, UTP_SENDTO, &utp_callback);
+     tr_peerIo::utp_init(ctx);
+diff --git a/libtransmission/web.cc b/libtransmission/web.cc
+index 8ce02b1..b110a2c 100644
+--- a/libtransmission/web.cc
++++ b/libtransmission/web.cc
+@@ -39,6 +39,7 @@
+ #include "libtransmission/crypto-utils.h"
+ #endif
+ #include "libtransmission/log.h"
++#include "libtransmission/net.h"
+ #include "libtransmission/tr-assert.h"
+ #include "libtransmission/utils.h"
+ #include "libtransmission/web.h"
+@@ -629,7 +630,7 @@ public:
+         (void)curl_easy_setopt(e, CURLOPT_WRITEDATA, &task);
+         (void)curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, &tr_web::Impl::onDataReceived);
+ 
+-        if (auto const addrstr = task.bind_address(); addrstr)
++        if (auto const addrstr = task.bind_address(); addrstr && tr_tunnel() == nullptr)
+         {
+             (void)curl_easy_setopt(e, CURLOPT_INTERFACE, addrstr->c_str());
+         }
+@@ -644,7 +645,13 @@ public:
+             (void)curl_easy_setopt(e, CURLOPT_COOKIEFILE, file.c_str());
+         }
+ 
+-        if (auto const& proxy_url = mediator.proxyUrl(); proxy_url)
++        if (tr_tunnel() != nullptr)
++        {
++            auto const url = fmt::format("socks5h://localhost{}/stream", tr_tunnel());
++            (void)curl_easy_setopt(e, CURLOPT_PROXY, url.c_str());
++            (void)curl_easy_setopt(e, CURLOPT_NOPROXY, "");
++        }
++        else if (auto const& proxy_url = mediator.proxyUrl(); proxy_url)
+         {
+             (void)curl_easy_setopt(e, CURLOPT_PROXY, proxy_url->c_str());
+         }

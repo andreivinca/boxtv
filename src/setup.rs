@@ -1,8 +1,7 @@
 //! `boxtv` pornit fără argumente: arată ce lipsește, pornește singur Transmission, apoi interfața.
 use std::fs::{self, File};
-use std::io::Write;
 use std::net::{SocketAddr, UdpSocket};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -25,6 +24,7 @@ use crate::auth::{self, Auth};
 use crate::config::Config;
 use crate::db::Db;
 use crate::managed::{Service, find};
+use crate::vpn::{self, Vpn};
 use crate::web::{self, Failure, Fields, Reply, bad, blocking, field};
 use crate::{App, transmission::Transmission, worker};
 
@@ -81,10 +81,16 @@ pub fn external(app: &App) -> Reply<Html<String>> {
     };
     let mut all = tools();
     all.push(answers("Transmission", app.transmission.torrents().is_ok(), "Descarcă torrentele", &app.cfg.rpc_url));
-let broken = app.db.status("dlna")?.map_or(String::new(), |(v, _)| v);
+    all.extend(vpn_check(app.vpn.as_deref())?);
+    let broken = app.db.status("dlna")?.map_or(String::new(), |(v, _)| v);
     all.push(if broken.is_empty() { check("Televizorul", "ok", "Vede biblioteca prin DLNA, sub numele BoxTV") } else { check("Televizorul", "bad", broken) });
     all.push(check("Folderul pentru filme", "ok", app.cfg.library.display().to_string()));
     render(all, context! {})
+}
+
+fn vpn_check(vpn: Option<&Vpn>) -> Result<Option<Check>> {
+    let state = vpn.map(Vpn::state).transpose()?.filter(|s| s.on);
+    Ok(state.map(|s| check("VPN pentru torrente", s.kind, s.text)))
 }
 
 // --- Setări și acces --------------------------------------------------------------
@@ -101,6 +107,7 @@ struct Setup {
     data: PathBuf,
     settings: Mutex<Settings>,
     auth: Arc<Auth>,
+    vpn: Arc<Vpn>,
     /// Starea programelor pornite de noi.
     services: Mutex<Vec<Check>>,
     ready: OnceLock<Router>,
@@ -121,7 +128,7 @@ impl Setup {
             db.set_password("", &auth::stored(salt, hash))?;
         }
         let setup = Self {
-            data, auth: Arc::new(Auth::new(db)?), settings: Mutex::new(settings.clone()),
+            vpn: Arc::new(Vpn::new(db.clone(), &data)), data, auth: Arc::new(Auth::new(db)?), settings: Mutex::new(settings.clone()),
             services: Mutex::default(), ready: OnceLock::new(),
         };
         if old.is_some() {
@@ -131,12 +138,7 @@ impl Setup {
     }
 
     fn save(&self, settings: &Settings) -> Result<()> {
-        let (tmp, path) = (self.data.join("settings.tmp"), self.data.join("settings.json"));
-        let mut file = File::options().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
-        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
-        file.sync_all()?;
-        fs::rename(tmp, path)?;
-        Ok(())
+        vpn::write_private(&self.data.join("settings.json"), &serde_json::to_vec_pretty(settings)?)
     }
 
     fn update(&self, f: &Fields) -> Reply<()> {
@@ -265,11 +267,18 @@ fn supervise(s: &Setup, transmission: &mut Service) -> Result<Option<Config>> {
     let settings = s.settings.lock().unwrap().clone();
     let cfg = settings.folder.filter(|f| f.is_dir()).map(|f| Config::standalone(&f, &s.data)).transpose()?;
     let (name, what) = ("Transmission", "Descarcă torrentele");
+    // Întâi se oprește Transmission, apoi se schimbă tunelul; fără un tunel cerut nu mai pornește.
+    let exit = s.vpn.keep(|| transmission.stop());
+    if exit.is_err() {
+        transmission.stop();
+    }
+    let blocked = exit.is_err();
     let state = match (find("transmission-daemon"), &cfg) {
         (None, _) => check(name, "missing", format!("{what}. Lipsește.")),
         (_, None) => check(name, "ok", format!("{what}. Pornește după ce alegi folderul.")),
+        _ if blocked => check(name, "bad", format!("{what}. Așteaptă VPN-ul.")),
         (Some(path), Some(cfg)) => {
-            if let Err(e) = transmission.transmission(&path, cfg, &s.data) {
+            if let Err(e) = transmission.transmission(&path, cfg, &s.data, exit.ok().flatten().as_ref()) {
                 transmission.error = format!("{e:#}");
             }
             // Un alt program pe același port ar putea răspunde în locul celui pornit de noi.
@@ -283,8 +292,9 @@ fn supervise(s: &Setup, transmission: &mut Service) -> Result<Option<Config>> {
             }
         }
     };
-    let ok = state.state == "ok";
-    *s.services.lock().unwrap() = vec![state];
+    // Cu VPN-ul blocat, interfața pornește totuși: de acolo se repară.
+    let ok = state.state == "ok" || blocked;
+    *s.services.lock().unwrap() = std::iter::once(state).chain(vpn_check(Some(&s.vpn))?).collect();
     let has_password = s.auth.has_password()?;
     let tools = tools().iter().all(|c| c.state != "missing");
     Ok(cfg.filter(|_| ok && tools && has_password))
@@ -344,7 +354,7 @@ pub fn main() -> Result<()> {
     let mut result = Ok(());
     while !worker::stopping() {
         match supervise(&s, &mut transmission) {
-            Ok(Some(cfg)) if job.is_none() => match App::new(cfg) {
+            Ok(Some(cfg)) if job.is_none() => match fs::create_dir_all(&cfg.downloads).map_err(Into::into).and_then(|()| App::new(cfg, Some(s.vpn.clone()))) {
                 Ok(app) => {
                     let app = Arc::new(app);
                     let _ = s.ready.set(web::router(app.clone()));
@@ -366,6 +376,7 @@ pub fn main() -> Result<()> {
         result = job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("Procesarea s-a oprit neașteptat")));
     }
     transmission.stop();
+    s.vpn.stop();
     runtime.shutdown_background();
     result
 }

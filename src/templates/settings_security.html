@@ -7,4 +7,5 @@
 </ul>
 {% if not profiles %}<p class="soft">BoxTV nu cere încă parolă. Adaugă primul profil ca să o ceară.</p>{% endif %}
 {% if me %}<form data-save="/api/settings/logout"><p class="error" role="alert"></p><button>Ieși din cont</button></form>{% endif %}
+{% include "vpn.html" %}
 {% endblock %}

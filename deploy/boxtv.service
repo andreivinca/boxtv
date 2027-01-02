@@ -1,0 +1,16 @@
+[Unit]
+Description=BoxTV: interfața, Transmission, FFmpeg și serverul DLNA
+
+[Service]
+# Baza de date rămâne unde era și înainte; proxy-ul din deploy/compose.yaml deschide interfața în rețea.
+Environment=BOXTV_DATA=%h/.local/state/boxtv BOXTV_LISTEN=127.0.0.1:8790
+ExecStart=%h/.local/lib/boxtv/boxtv
+Restart=on-failure
+RestartSec=5
+# Doar BoxTV primește semnalul; el oprește Transmission și FFmpeg și repune lucrarea în coadă.
+KillMode=mixed
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
